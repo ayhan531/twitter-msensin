@@ -13,8 +13,8 @@
     "groq_api_key": ""
   },
   "safety_settings": {
-    "min_delay_seconds": 15,
-    "max_delay_seconds": 45,
+    "min_delay_seconds": 12,
+    "max_delay_seconds": 35,
     "headless": true
   },
   "engagement_settings": {
@@ -28,17 +28,19 @@
     "times": [
       "09:45",
       "13:00",
-      "18:15"
+      "16:30",
+      "20:30"
     ],
-    "frequency": "every_x_days",
-    "every_x_days": 2,
+    "frequency": "every_day",
+    "every_x_days": 1,
     "interval_minutes": 60,
+    "post_style": "smart_mix",
     "attach_chart": true,
     "auto_boost": true,
     "persona": "rotate",
-    "stock_symbol": "auto_rotate",
-    "last_run_epoch": 1792592958.166573,
-    "last_run_str": "2026-10-21 17:29"
+    "stock_symbol": "auto_rotate_all",
+    "last_run_epoch": 0,
+    "last_run_str": ""
   },
   "autopilot": {
     "enabled": true,

@@ -42,22 +42,13 @@ class WatchlistMonitor:
             return None
 
         print(f"\n[👀] Hedef Hesap Taranıyor: @{clean_target} (Tarayıcı: @{scanner_acc})")
-        context = None
         latest_url = None
         try:
-            context = self.browser_mgr.launch_context(scanner_acc, headless=headless)
-            page = context.new_page()
-            actions = TwitterActions(page)
-            latest_url = actions.get_latest_tweet_url_of_user(clean_target)
+            with self.browser_mgr.open_standalone_page(scanner_acc, headless=headless, save_on_exit=False) as page:
+                actions = TwitterActions(page)
+                latest_url = actions.get_latest_tweet_url_of_user(clean_target)
         except Exception as e:
             print(f"[!] Hedef taranırken hata: {e}")
-        finally:
-            if context:
-                try:
-                    context.close()
-                except Exception:
-                    pass
-            self.browser_mgr.stop()
 
         if not latest_url:
             print(f"[-] @{clean_target} için tweet URL'si tespit edilemedi.")

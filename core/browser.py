@@ -7,20 +7,49 @@ import os
 import json
 import time
 import random
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Optional, Dict, Any
+from typing import Optional, Dict, Any, List
 from playwright.sync_api import sync_playwright, Browser, BrowserContext, Page
 
-DEFAULT_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
+DEFAULT_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+STEALTH_HEADERS = {
+    "sec-ch-ua": '"Google Chrome";v="131", "Chromium";v="131", "Not_A Brand";v="24"',
+    "sec-ch-ua-mobile": "?0",
+    "sec-ch-ua-platform": '"Windows"',
+    "Accept-Language": "tr-TR,tr;q=0.9,en-US;q=0.8,en;q=0.7",
+}
+STEALTH_INIT_SCRIPT = """
+    Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
+    window.chrome = { runtime: {} };
+"""
+DEFAULT_LAUNCH_ARGS = [
+    "--disable-blink-features=AutomationControlled",
+    "--no-sandbox",
+    "--disable-setuid-sandbox",
+    "--disable-dev-shm-usage",
+    "--disable-gpu",
+    "--disable-infobars",
+    "--window-size=1280,900",
+    "--lang=tr-TR,tr,en-US,en",
+]
+
+def get_persistent_base_dir() -> Path:
+    """Returns persistent disk directory on Linux cloud mounts, or project root locally."""
+    candidates = [os.getenv("RENDER_DISK_PATH", "")]
+    if os.name != "nt":
+        candidates = ["/var/data", "/data"] + candidates
+    for p in candidates:
+        if p and os.path.exists(p) and os.path.isdir(p):
+            return Path(p) / "x_bist_bot"
+    return Path(__file__).resolve().parent.parent
+
 
 def get_default_session_dir() -> Path:
-    """Detects persistent disk mount paths on Render or returns local sessions dir"""
-    for p in ["/var/data", "/data", os.getenv("RENDER_DISK_PATH", "")]:
-        if p and os.path.exists(p) and os.path.isdir(p):
-            p_dir = Path(p) / "x_bist_bot" / "sessions"
-            p_dir.mkdir(parents=True, exist_ok=True)
-            return p_dir
-    return Path(__file__).resolve().parent.parent / "sessions"
+    """Detects persistent disk mount paths on Render or returns local sessions dir."""
+    p_dir = get_persistent_base_dir() / "sessions"
+    p_dir.mkdir(parents=True, exist_ok=True)
+    return p_dir
 
 class TwitterBrowserManager:
     def __init__(self, session_dir: Optional[str] = None):
@@ -64,31 +93,20 @@ class TwitterBrowserManager:
         """
         self.start()
         session_file = self.get_session_file(account_name)
-        
-        launch_args = [
-            "--disable-blink-features=AutomationControlled",
-            "--no-sandbox",
-            "--disable-setuid-sandbox",
-            "--disable-infobars",
-            "--window-size=1280,800",
-            "--lang=tr-TR,tr,en-US,en"
-        ]
 
-        # Check for proxy (env or config)
         proxy_url = os.getenv("PROXY_URL") or os.getenv("HTTP_PROXY") or os.getenv("HTTPS_PROXY")
-        launch_kwargs = {
+        launch_kwargs: Dict[str, Any] = {
             "headless": headless,
-            "args": launch_args
+            "args": list(DEFAULT_LAUNCH_ARGS),
         }
         if proxy_url:
             launch_kwargs["proxy"] = {"server": proxy_url}
 
-        # Launch chromium
         self.browser = self.playwright.chromium.launch(**launch_kwargs)
 
-        context_options = {
+        context_options: Dict[str, Any] = {
             "user_agent": DEFAULT_USER_AGENT,
-            "viewport": {"width": 1280, "height": 800},
+            "viewport": {"width": 1280, "height": 900},
             "locale": "tr-TR",
             "timezone_id": "Europe/Istanbul",
         }
@@ -97,18 +115,67 @@ class TwitterBrowserManager:
             context_options["storage_state"] = str(session_file)
 
         context = self.browser.new_context(**context_options)
-        
-        # Inject anti-detect stealth scripts
-        context.add_init_script("""
-            Object.defineProperty(navigator, 'webdriver', {
-                get: () => undefined
-            });
-            window.chrome = {
-                runtime: {}
-            };
-        """)
-
+        context.set_extra_http_headers(STEALTH_HEADERS)
+        context.add_init_script(STEALTH_INIT_SCRIPT)
         return context
+
+    @contextmanager
+    def open_standalone_page(
+        self,
+        account_name: str,
+        headless: bool = True,
+        save_on_exit: bool = True,
+        fallback_cookies: Optional[List[dict]] = None,
+    ):
+        """
+        Thread-safe context manager that spawns its own sync_playwright() in the calling thread.
+        Eliminates greenlet thread-switching crashes and applies Cloudflare/X stealth headers.
+        Yields Page.
+        """
+        clean_name = account_name.strip().lstrip("@")
+        session_file = self.get_session_file(clean_name)
+        proxy_url = os.getenv("PROXY_URL") or os.getenv("HTTP_PROXY") or os.getenv("HTTPS_PROXY")
+        launch_kwargs: Dict[str, Any] = {
+            "headless": headless,
+            "args": list(DEFAULT_LAUNCH_ARGS),
+        }
+        if proxy_url:
+            launch_kwargs["proxy"] = {"server": proxy_url}
+
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(**launch_kwargs)
+            ctx_opts: Dict[str, Any] = {
+                "user_agent": DEFAULT_USER_AGENT,
+                "viewport": {"width": 1280, "height": 900},
+                "locale": "tr-TR",
+                "timezone_id": "Europe/Istanbul",
+            }
+            if session_file.exists() and session_file.stat().st_size > 50:
+                ctx_opts["storage_state"] = str(session_file)
+
+            context = browser.new_context(**ctx_opts)
+            context.set_extra_http_headers(STEALTH_HEADERS)
+            context.add_init_script(STEALTH_INIT_SCRIPT)
+            if fallback_cookies and not (session_file.exists() and session_file.stat().st_size > 50):
+                context.add_cookies(fallback_cookies)
+
+            page = context.new_page()
+            try:
+                yield page
+                if save_on_exit:
+                    try:
+                        self.save_session(context, clean_name)
+                    except Exception:
+                        pass
+            finally:
+                try:
+                    context.close()
+                except Exception:
+                    pass
+                try:
+                    browser.close()
+                except Exception:
+                    pass
 
     def save_session(self, context: BrowserContext, account_name: str) -> Dict[str, str]:
         """Saves full browser storage state and extracts latest auth_token/ct0"""
@@ -189,54 +256,55 @@ class TwitterBrowserManager:
     def verify_and_refresh_session(self, account_name: str) -> Dict[str, Any]:
         """
         Validates whether the session for account_name is active on X (Twitter).
-        Refreshes ct0 token if rotated and updates stored session state.
-        Returns:
-            {"valid": bool, "username": str, "auth_token": str, "ct0": str, "error": Optional[str]}
+        Thread-safe (uses open_standalone_page). Checks HTTP status AND real DOM markers
+        so Cloudflare 403/blank pages are never reported as valid.
         """
-        self.start()
         clean_name = account_name.strip().lstrip("@")
-        context = self.launch_context(clean_name, headless=True)
         try:
-            page = context.new_page()
-            page.goto("https://x.com/home", wait_until="domcontentloaded", timeout=35000)
-            time.sleep(3)
-            cur_url = page.url
-            
-            # Check if redirected to login
-            if "login" in cur_url or "i/flow" in cur_url:
+            with self.open_standalone_page(clean_name, headless=True, save_on_exit=False) as page:
+                resp = page.goto("https://x.com/home", wait_until="domcontentloaded", timeout=35000)
+                status = resp.status if resp else 0
+                time.sleep(4)
+                cur_url = page.url
+
+                if status >= 400:
+                    return {
+                        "valid": False,
+                        "username": clean_name,
+                        "error": f"X HTTP {status} döndürdü (Cloudflare veya IP engeli)"
+                    }
+
+                if "login" in cur_url or "i/flow" in cur_url:
+                    return {
+                        "valid": False,
+                        "username": clean_name,
+                        "error": "Oturum zaman aşımına uğramış veya geçersiz (Login sayfasına yönlendirildi)"
+                    }
+
+                logged_in_markers = (
+                    page.locator("button[aria-label='Account menu'], button[aria-label='Hesap menüsü']").count() > 0
+                    or page.locator("a[href='/compose/post']").count() > 0
+                    or page.locator("a[data-testid='AppTabBar_Home_Link'], a[data-testid='AppTabBar_Profile_Link']").count() > 0
+                    or page.locator("div[data-testid='tweetTextarea_0'], textarea[placeholder*='happening'], textarea[placeholder*='Neler oluyor']").count() > 0
+                )
+
+                if not logged_in_markers:
+                    return {
+                        "valid": False,
+                        "username": clean_name,
+                        "error": f"Oturum doğrulanamadı (UI yüklenmedi, URL: {cur_url})"
+                    }
+
+                latest = self.save_session(page.context, clean_name)
                 return {
-                    "valid": False, 
-                    "username": clean_name, 
-                    "error": "Oturum zaman aşımına uğramış veya geçersiz (Login sayfasına yönlendirildi)"
+                    "valid": True,
+                    "username": clean_name,
+                    "auth_token": latest.get("auth_token", ""),
+                    "ct0": latest.get("ct0", ""),
+                    "message": f"@{clean_name} oturumu aktif ve doğrulandı."
                 }
-            
-            # Check if home feed or nav elements are visible
-            logged_in = False
-            if "x.com/home" in cur_url or "twitter.com/home" in cur_url:
-                logged_in = True
-            elif page.locator("a[data-testid='AppTabBar_Home_Link'], div[data-testid='tweetTextarea_0']").count() > 0:
-                logged_in = True
-
-            if not logged_in:
-                return {"valid": False, "username": clean_name, "error": f"Bilinmeyen sayfa durumu: {cur_url}"}
-
-            # Save updated storage state with new ct0
-            latest = self.save_session(context, clean_name)
-            return {
-                "valid": True,
-                "username": clean_name,
-                "auth_token": latest.get("auth_token", ""),
-                "ct0": latest.get("ct0", ""),
-                "message": f"@{clean_name} oturumu aktif ve doğrulandı."
-            }
         except Exception as e:
             return {"valid": False, "username": clean_name, "error": str(e)}
-        finally:
-            try:
-                context.close()
-            except Exception:
-                pass
-            self.stop()
 
     def interactive_login(self, account_name: str = "") -> Dict[str, Any]:
         """

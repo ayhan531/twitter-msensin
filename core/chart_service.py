@@ -110,6 +110,31 @@ def resolve_yahoo_symbol(symbol: str):
     clean_bist = s.replace(".IS", "")
     return f"{clean_bist}.IS", clean_bist, "BIST Hissesi", "TL"
 
+def _round_price(val: float) -> float:
+    if val == 0:
+        return 0.0
+    av = abs(val)
+    if av < 0.001:
+        return round(val, 8)
+    if av < 0.1:
+        return round(val, 5)
+    if av < 5:
+        return round(val, 4)
+    return round(val, 2)
+
+
+def _fmt_price(val: float) -> str:
+    r = _round_price(val)
+    av = abs(r)
+    if av < 0.001:
+        return f"{r:.8f}"
+    if av < 0.1:
+        return f"{r:.5f}"
+    if av < 5:
+        return f"{r:.4f}"
+    return f"{r:,.2f}"
+
+
 class BISTChartService:
     def __init__(self):
         self.headers = {
@@ -166,8 +191,10 @@ class BISTChartService:
         ema21_series = calc_ema(closes, 21) if len(closes) >= 21 else calc_ema(closes, len(closes))
 
         current_price = closes[-1]
-        support = round(min(closes[-15:]), 2)
-        resistance = round(max(closes[-15:]), 2)
+        prev_price = closes[-2] if len(closes) >= 2 else current_price
+        change_pct = round(((current_price - prev_price) / prev_price) * 100, 2) if prev_price else 0.0
+        support = _round_price(min(closes[-15:]))
+        resistance = _round_price(max(closes[-15:]))
 
         # Determine trend
         if current_price > ema9_series[-1] > ema21_series[-1]:
@@ -180,10 +207,11 @@ class BISTChartService:
             trend = "Yatay / Kararsız"
 
         return {
-            "current_price": round(current_price, 2),
+            "current_price": _round_price(current_price),
+            "change_pct": change_pct,
             "rsi": rsi,
-            "ema9": round(ema9_series[-1], 2),
-            "ema21": round(ema21_series[-1], 2),
+            "ema9": _round_price(ema9_series[-1]),
+            "ema21": _round_price(ema21_series[-1]),
             "ema9_series": ema9_series,
             "ema21_series": ema21_series,
             "support": support,
@@ -297,13 +325,13 @@ class BISTChartService:
         # Horizontal Support & Resistance lines
         supp = indicators.get("support", min(lows))
         ress = indicators.get("resistance", max(highs))
-        ax_main.axhline(y=supp, color='#10b981', linestyle=':', linewidth=1.2, alpha=0.7, label=f'Destek: {supp:,.2f} {c_unit}')
-        ax_main.axhline(y=ress, color='#ef4444', linestyle=':', linewidth=1.2, alpha=0.7, label=f'Direnç: {ress:,.2f} {c_unit}')
+        ax_main.axhline(y=supp, color='#10b981', linestyle=':', linewidth=1.2, alpha=0.7, label=f'Destek: {_fmt_price(supp)} {c_unit}')
+        ax_main.axhline(y=ress, color='#ef4444', linestyle=':', linewidth=1.2, alpha=0.7, label=f'Direnç: {_fmt_price(ress)} {c_unit}')
 
         # Current Price Badge on the right
         price_badge_color = GREEN_COLOR if change_pct >= 0 else RED_COLOR
         ax_main.text(
-            N - 0.5, current_price, f" {current_price:,.2f} {c_unit} (%{change_pct:+.2f})",
+            N - 0.5, current_price, f" {_fmt_price(current_price)} {c_unit} (%{change_pct:+.2f})",
             color='#ffffff', fontsize=9, fontweight='bold',
             verticalalignment='center',
             bbox=dict(boxstyle='square,pad=0.25', facecolor=price_badge_color, edgecolor='none')
@@ -312,7 +340,7 @@ class BISTChartService:
         # Title / Watermark Header
         clean_title = f"{display_sym} ({asset_type})"
         ax_main.set_title(
-            f"  {clean_title} • Günlük Mum Grafiği • Son: {current_price:,.2f} {c_unit}  |  Görünüm: {trend_label}",
+            f"  {clean_title} • Günlük Mum Grafiği • Son: {_fmt_price(current_price)} {c_unit}  |  Görünüm: {trend_label}",
             color=TEXT_COLOR, fontsize=12, fontweight='bold', loc='left', pad=12
         )
 

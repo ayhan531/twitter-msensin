@@ -58,57 +58,47 @@ class EngagementPodManager:
                 print(f"[⏳] Hesaplar arası doğal bekleme süresi: {round(wait_time, 1)} saniye...")
                 time.sleep(wait_time)
 
-            context = None
             try:
-                context = self.browser_mgr.launch_context(acc, headless=headless)
-                page = context.new_page()
-                actions = TwitterActions(page)
+                with self.browser_mgr.open_standalone_page(acc, headless=headless, save_on_exit=True) as page:
+                    actions = TwitterActions(page)
 
-                acc_result = {
-                    "account": acc,
-                    "liked": False,
-                    "retweeted": False,
-                    "commented": False
-                }
+                    acc_result = {
+                        "account": acc,
+                        "liked": False,
+                        "retweeted": False,
+                        "commented": False
+                    }
 
-                # 1. Beğeni (Like)
-                if do_like:
-                    like_res = actions.like_tweet(tweet_url)
-                    acc_result["liked"] = like_res.get("success", False)
-                    human_delay(2, 4)
+                    # 1. Beğeni (Like)
+                    if do_like:
+                        like_res = actions.like_tweet(tweet_url)
+                        acc_result["liked"] = like_res.get("success", False)
+                        human_delay(2, 4)
 
-                # 2. Retweet
-                if do_retweet:
-                    rt_res = actions.retweet(tweet_url)
-                    acc_result["retweeted"] = rt_res.get("success", False)
-                    human_delay(2, 5)
+                    # 2. Retweet
+                    if do_retweet:
+                        rt_res = actions.retweet(tweet_url)
+                        acc_result["retweeted"] = rt_res.get("success", False)
+                        human_delay(2, 5)
 
-                # 3. Yorum (AI Comment in distinct persona or Custom Pool)
-                if do_comment:
-                    comment_text = self.ai_gen.generate_reply(
-                        parent_tweet_text or "Borsa analizi",
-                        custom_pool=custom_comments,
-                        custom_system_prompt=custom_prompt,
-                        persona_key=acc_persona
-                    )
-                    reply_res = actions.reply_tweet(tweet_url, comment_text)
-                    acc_result["commented"] = reply_res.get("success", False)
-                    acc_result["comment_text"] = comment_text
+                    # 3. Yorum (AI Comment in distinct persona or Custom Pool)
+                    if do_comment:
+                        comment_text = self.ai_gen.generate_reply(
+                            parent_tweet_text or "Borsa analizi",
+                            custom_pool=custom_comments,
+                            custom_system_prompt=custom_prompt,
+                            persona_key=acc_persona
+                        )
+                        reply_res = actions.reply_tweet(tweet_url, comment_text)
+                        acc_result["commented"] = reply_res.get("success", False)
+                        acc_result["comment_text"] = comment_text
 
-                results.append(acc_result)
-                print(f"[✓] @{acc} etkileşimleri tamamladı: Like: {acc_result['liked']} | RT: {acc_result['retweeted']} | Yorum: {acc_result['commented']}")
+                    results.append(acc_result)
+                    print(f"[✓] @{acc} etkileşimleri tamamladı: Like: {acc_result['liked']} | RT: {acc_result['retweeted']} | Yorum: {acc_result['commented']}")
 
             except Exception as e:
                 print(f"[!] @{acc} işlemi sırasında hata oluştu: {e}")
                 results.append({"account": acc, "error": str(e)})
-            finally:
-                if context:
-                    try:
-                        self.browser_mgr.save_session(context, acc)
-                        context.close()
-                    except Exception:
-                        pass
-                self.browser_mgr.stop()
 
         print(f"\n[✓] Etkileşim havuzu görevi tamamlandı!\n")
         return results
@@ -164,35 +154,27 @@ class EngagementPodManager:
             return {"success": False, "error": "No session for poster"}
 
         posted_url = None
-        context = None
         try:
-            context = self.browser_mgr.launch_context(poster_account, headless=headless)
-            page = context.new_page()
-            actions = TwitterActions(page)
+            with self.browser_mgr.open_standalone_page(poster_account, headless=headless, save_on_exit=True) as page:
+                actions = TwitterActions(page)
 
-            post_res = actions.post_tweet(tweet_text, media_path=media_path)
-            if not post_res.get("success"):
-                print(f"[!] Tweet paylaşılamadı: {post_res.get('error')}")
-                return {"success": False, "error": post_res.get("error")}
+                post_res = actions.post_tweet(tweet_text, media_path=media_path)
+                if not post_res.get("success"):
+                    print(f"[!] Tweet paylaşılamadı: {post_res.get('error')}")
+                    return {"success": False, "error": post_res.get("error")}
 
-            print("[✓] Tweet başarıyla paylaşıldı!")
-            human_delay(3, 5)
-
-            # Retrieve published tweet URL
-            print(f"[+] @{poster_account} profilinden paylaşılan tweet URL'si alınıyor...")
-            posted_url = actions.get_latest_tweet_url_of_user(poster_account)
-            if posted_url:
-                print(f"[✓] Yeni Tweet URL: {posted_url}")
-            else:
-                print("[!] Tweet URL doğrudan tespit edilemedi, profil URL'si üzerinden kontrol edilebilir.")
-        finally:
-            if context:
-                try:
-                    self.browser_mgr.save_session(context, poster_account)
-                    context.close()
-                except Exception:
-                    pass
-            self.browser_mgr.stop()
+                print("[✓] Tweet başarıyla paylaşıldı!")
+                posted_url = post_res.get("tweet_url")
+                if not posted_url:
+                    human_delay(3, 5)
+                    print(f"[+] @{poster_account} profilinden paylaşılan tweet URL'si alınıyor...")
+                    posted_url = actions.get_latest_tweet_url_of_user(poster_account)
+                if posted_url:
+                    print(f"[✓] Yeni Tweet URL: {posted_url}")
+                else:
+                    print("[!] Tweet URL doğrudan tespit edilemedi, profil URL'si üzerinden kontrol edilebilir.")
+        except Exception as e:
+            return {"success": False, "error": str(e)}
 
         # Step 3: Helper accounts boost the tweet
         boost_results = []

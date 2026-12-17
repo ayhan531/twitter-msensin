@@ -1012,8 +1012,8 @@
                     </div>
                     <div class="flex items-center gap-2 self-start sm:self-auto">
                         <span class="text-xs text-slate-400">Oto Pilot</span>
-                        <label class="relative inline-flex items-center cursor-pointer" onclick="toggleGrowthAuto()">
-                            <input type="checkbox" id="growth-auto-switch" class="sr-only peer">
+                        <label class="relative inline-flex items-center cursor-pointer">
+                            <input type="checkbox" id="growth-auto-switch" onchange="toggleGrowthAuto()" class="sr-only peer">
                             <div class="w-12 h-6 bg-slate-700 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-emerald-500"></div>
                         </label>
                     </div>
@@ -1079,7 +1079,7 @@
 
                 <!-- Butonlar -->
                 <div class="flex flex-col sm:flex-row gap-3">
-                    <button type="button" onclick="triggerGrowthNow()" class="flex-1 bg-emerald-600 hover:bg-emerald-500 text-white font-bold px-6 py-3.5 rounded-xl transition flex items-center justify-center gap-2 shadow-lg shadow-emerald-900/40">
+                    <button type="button" onclick="triggerGrowthNow(this)" class="flex-1 bg-emerald-600 hover:bg-emerald-500 text-white font-bold px-6 py-3.5 rounded-xl transition flex items-center justify-center gap-2 shadow-lg shadow-emerald-900/40">
                         <i class="fa-solid fa-rocket"></i> Şimdi Büyüme Döngüsü Başlat
                     </button>
                     <button type="button" onclick="fetchGrowthStatus()" class="bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 font-bold px-5 py-3.5 rounded-xl transition flex items-center justify-center gap-2">
@@ -1107,6 +1107,42 @@
             </div>
             <div id="logs-container" class="bg-black/90 font-mono text-xs p-4 rounded-2xl border border-slate-800 h-96 overflow-y-auto space-y-1 text-slate-300">
                 <!-- Log entries -->
+            </div>
+        </section>
+
+        <!-- ================= TAB 10: AI & SİSTEM AYARLARI ================= -->
+        <section id="tab-settings" class="tab-content hidden space-y-6">
+            <div class="bg-slate-900 border border-slate-800 p-6 rounded-2xl shadow-xl max-w-2xl space-y-5">
+                <div class="border-b border-slate-800 pb-3">
+                    <h3 class="font-bold text-lg text-white flex items-center gap-2">
+                        <i class="fa-solid fa-gear text-emerald-400"></i> Yapay Zeka & Sistem Ayarları
+                    </h3>
+                    <p class="text-xs text-slate-400 mt-1">
+                        API anahtarı girmeden de çok formatlı akıllı içerik motoru aktif çalışır. İsterseniz ücretsiz Groq veya Gemini API anahtarı ekleyerek tam LLM üretimine geçebilirsiniz.
+                    </p>
+                </div>
+                <div class="space-y-4">
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-300 mb-1">Yapay Zeka Sağlayıcısı:</label>
+                        <select id="ai-provider-select" class="w-full bg-slate-800 border border-slate-700 rounded-xl px-4 py-2.5 text-xs text-white focus:outline-none focus:border-emerald-500">
+                            <option value="auto">Otomatik (Anahtar Varsa LLM, Yoksa Akıllı Motor)</option>
+                            <option value="groq">Groq (Llama 3.3 70B - Ücretsiz Hızlı API)</option>
+                            <option value="gemini">Google Gemini (2.5 Flash)</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-300 mb-1">Groq API Anahtarı (İsteğe Bağlı):</label>
+                        <input type="password" id="ai-groq-key" placeholder="gsk_... (mevcutsa boş bırakabilirsiniz)" class="w-full bg-slate-800 border border-slate-700 rounded-xl px-4 py-2.5 text-xs text-white font-mono focus:outline-none focus:border-emerald-500" />
+                    </div>
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-300 mb-1">Gemini API Anahtarı (İsteğe Bağlı):</label>
+                        <input type="password" id="ai-gemini-key" placeholder="AIza... (mevcutsa boş bırakabilirsiniz)" class="w-full bg-slate-800 border border-slate-700 rounded-xl px-4 py-2.5 text-xs text-white font-mono focus:outline-none focus:border-emerald-500" />
+                    </div>
+                    <div id="ai-settings-status" class="text-xs text-slate-400"></div>
+                    <button type="button" onclick="saveAISettings()" class="w-full bg-emerald-600 hover:bg-emerald-500 text-white font-bold py-3 rounded-xl transition flex items-center justify-center gap-2">
+                        <i class="fa-solid fa-floppy-disk"></i> AI Ayarlarını Kaydet
+                    </button>
+                </div>
             </div>
         </section>
 
@@ -1161,6 +1197,7 @@
             if (tabName === 'telegram') fetchTelegramSettings();
             if (tabName === 'growth') fetchGrowthStatus();
             if (tabName === 'logs') fetchLogs();
+            if (tabName === 'settings') fetchAISettings();
         }
 
         async function fetchStatus() {
@@ -1729,17 +1766,25 @@
                 // Son aktivite
                 const act = data.last_activity ?? 'Henüz aktivite yok.';
                 document.getElementById('growth-last-activity').textContent = act;
+                if (Array.isArray(data.targets) && data.targets.length > 0) {
+                    const listEl = document.getElementById('growth-target-list');
+                    listEl.innerHTML = data.targets.map(t => `<span class="bg-slate-700/60 text-slate-300 text-xs px-2 py-1 rounded-lg">@${t}</span>`).join('');
+                }
             } catch(e) {
                 document.getElementById('growth-last-activity').textContent = 'Bağlantı hatası: ' + e.message;
             }
         }
 
-        async function triggerGrowthNow() {
-            const btn = event.currentTarget;
+        async function triggerGrowthNow(btn) {
+            btn = btn || document.querySelector('#tab-growth button');
             btn.disabled = true;
             btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Başlatılıyor...';
             try {
-                const res = await fetch('/api/growth/trigger_now', {method: 'POST'});
+                const res = await fetch('/api/growth/trigger_now', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({})
+                });
                 const data = await res.json();
                 if (data.success || data.status === 'started') {
                     showToast('✅ Büyüme döngüsü başlatıldı!', false);
@@ -1752,6 +1797,43 @@
             }
             btn.disabled = false;
             btn.innerHTML = '<i class="fa-solid fa-rocket"></i> Şimdi Büyüme Döngüsü Başlat';
+        }
+
+        async function fetchAISettings() {
+            try {
+                const res = await fetch('/api/settings/ai');
+                const data = await res.json();
+                document.getElementById('ai-provider-select').value = data.provider || 'auto';
+                const statusEl = document.getElementById('ai-settings-status');
+                const parts = [];
+                parts.push(data.has_groq_key ? 'Groq: ✅ Aktif' : 'Groq: Tanımlı değil');
+                parts.push(data.has_gemini_key ? 'Gemini: ✅ Aktif' : 'Gemini: Tanımlı değil');
+                statusEl.textContent = parts.join(' | ');
+            } catch (e) {}
+        }
+
+        async function saveAISettings() {
+            try {
+                const provider = document.getElementById('ai-provider-select').value;
+                const groq_api_key = document.getElementById('ai-groq-key').value.trim();
+                const gemini_api_key = document.getElementById('ai-gemini-key').value.trim();
+                const res = await fetch('/api/settings/ai', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({provider, groq_api_key, gemini_api_key})
+                });
+                const data = await res.json();
+                if (data.success) {
+                    showToast('✅ Yapay Zeka ayarları kaydedildi!');
+                    document.getElementById('ai-groq-key').value = '';
+                    document.getElementById('ai-gemini-key').value = '';
+                    fetchAISettings();
+                } else {
+                    showToast('Ayar kaydedilemedi', true);
+                }
+            } catch (e) {
+                showToast('Bağlantı hatası: ' + e.message, true);
+            }
         }
 
         async function toggleGrowthAuto() {

@@ -209,36 +209,31 @@ class TelegramBridgeManager:
         from core.engagement_pod import EngagementPodManager
 
         try:
-            ctx = self.browser_mgr.launch_context(target_account, headless=True)
-            page = ctx.new_page()
-            actions = TwitterActions(page)
+            posted_ok = False
+            tweet_url = None
+            with self.browser_mgr.open_standalone_page(target_account, headless=True, save_on_exit=True) as page:
+                actions = TwitterActions(page)
 
-            # Post Main Tweet
-            first_tweet_text = tweets_to_send[0] if tweets_to_send else combined_text
-            res = actions.post_tweet(first_tweet_text, media_path=primary_media)
+                first_tweet_text = tweets_to_send[0] if tweets_to_send else combined_text
+                res = actions.post_tweet(first_tweet_text, media_path=primary_media)
 
-            if res.get("success"):
-                tweet_url = res.get("tweet_url") or f"https://x.com/{target_account}"
-                self.log_event(f"✅ [Telegram -> 𝕏] Tweet başarıyla paylaşıldı: {first_tweet_text[:60]}...", "success")
+                if res.get("success"):
+                    posted_ok = True
+                    tweet_url = res.get("tweet_url") or actions.get_latest_tweet_url_of_user(target_account)
+                    self.log_event(f"✅ [Telegram -> 𝕏] Tweet başarıyla paylaşıldı: {first_tweet_text[:60]}...", "success")
 
-                # If there are thread replies, post them sequentially
-                if len(tweets_to_send) > 1 and tweet_url:
-                    for reply_text in tweets_to_send[1:]:
-                        time.sleep(3)
-                        actions.post_comment(tweet_url, reply_text)
+                    if len(tweets_to_send) > 1 and tweet_url:
+                        for reply_text in tweets_to_send[1:]:
+                            time.sleep(3)
+                            actions.reply_tweet(tweet_url, reply_text)
+                else:
+                    self.log_event(f"❌ [Telegram -> 𝕏] Tweet atılamadı: {res.get('error')}", "error")
 
-                ctx.close()
+            if posted_ok and tg_cfg.get("auto_boost", True) and helpers and tweet_url:
+                pod_mgr = EngagementPodManager(self.browser_mgr, self.ai_gen)
+                pod_mgr.boost_tweet(tweet_url, helpers, headless=True)
 
-                # Cross-boost if enabled
-                if tg_cfg.get("auto_boost", True) and helpers and tweet_url:
-                    pod_mgr = EngagementPodManager(self.browser_mgr, self.ai_gen)
-                    pod_mgr.boost_tweet(tweet_url, helpers, exclude_account=target_account, headless=True)
-
-                return True
-            else:
-                ctx.close()
-                self.log_event(f"❌ [Telegram -> 𝕏] Tweet atılamadı: {res.get('error')}", "error")
-                return False
+            return posted_ok
         except Exception as e:
             self.log_event(f"Telegram köprü paylaşım hatası: {e}", "error")
             return False

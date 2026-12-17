@@ -3,5 +3,7 @@ __pycache__/
 .env
 sessions/session_*.json
 web/static/charts/*.png
+config/post_history.json
+config/growth_state.json
 .pytest_cache/
 .DS_Store

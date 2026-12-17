@@ -7,8 +7,10 @@ import os
 import sys
 import json
 import time
+import random
 import asyncio
 import threading
+import requests
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import Optional, List, Dict, Any
@@ -28,7 +30,7 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from core.browser import TwitterBrowserManager
+from core.browser import TwitterBrowserManager, get_persistent_base_dir
 from core.ai_generator import BISTContentGenerator
 from core.market_data import BISTMarketData
 from core.news_service import BISTNewsService
@@ -41,20 +43,17 @@ from core.growth_engine import OrganicGrowthEngine
 
 def get_config_file_path() -> Path:
     """Detects persistent disk mount paths on Render or returns local config file"""
-    for p in ["/var/data", "/data", os.getenv("RENDER_DISK_PATH", "")]:
-        if p and os.path.exists(p) and os.path.isdir(p):
-            p_dir = Path(p) / "x_bist_bot" / "config"
-            p_dir.mkdir(parents=True, exist_ok=True)
-            target = p_dir / "config.json"
-            bundled = ROOT_DIR / "config" / "config.json"
-            if not target.exists() and bundled.exists():
-                import shutil
-                try:
-                    shutil.copy2(bundled, target)
-                except Exception:
-                    pass
-            return target
-    return ROOT_DIR / "config" / "config.json"
+    p_dir = get_persistent_base_dir() / "config"
+    p_dir.mkdir(parents=True, exist_ok=True)
+    target = p_dir / "config.json"
+    bundled = ROOT_DIR / "config" / "config.json"
+    if target != bundled and not target.exists() and bundled.exists():
+        import shutil
+        try:
+            shutil.copy2(bundled, target)
+        except Exception:
+            pass
+    return target
 
 CONFIG_FILE = get_config_file_path()
 STATIC_DIR = ROOT_DIR / "web" / "static"
@@ -117,16 +116,17 @@ log_event("Sistem başlatıldı, servisler hazır.")
 
 # Default Configuration for Smart Scheduler
 DEFAULT_SCHEDULER = {
-    "enabled": False,
+    "enabled": True,
     "mode": "times",  # "times" (belirli saatler) or "interval" (dakika aralığı)
-    "times": ["09:45", "13:00", "18:15"],
+    "times": ["09:45", "13:00", "16:30", "20:30"],
     "frequency": "every_day",  # "every_day", "weekdays", "every_x_days"
-    "every_x_days": 2,
+    "every_x_days": 1,
     "interval_minutes": 60,
+    "post_style": "smart_mix",  # "smart_mix", "always_chart", "text_only"
     "attach_chart": True,
     "auto_boost": True,
     "persona": "rotate",  # "rotate" or specific persona
-    "stock_symbol": "auto_rotate",  # "auto_rotate" or specific symbol
+    "stock_symbol": "auto_rotate_all",  # "auto_rotate_all" or specific symbol
     "last_run_epoch": 0
 }
 
@@ -267,34 +267,46 @@ keepalive_thread = None
 
 def session_keepalive_worker():
     """
-    Background worker that runs every 25 minutes to keep sessions alive on Twitter,
-    prevent Render container sleep/drops, and automatically refresh ct0 CSRF tokens.
+    Background worker that keeps Render awake via /health ping every 12 minutes
+    and validates/refreshes Twitter cookies every 25 minutes.
     """
     global keepalive_running
     log_event("🛡️ Oturum Koruma Motoru (Keep-Alive) devrede: Hesaplar 7/24 canlı tutulacak.", "success")
-    
+    render_url = os.getenv("RENDER_EXTERNAL_URL", "").strip().rstrip("/")
+    cycles = 0
+
     while keepalive_running:
         try:
-            # Check every 25 minutes
-            for _ in range(25 * 60):
+            # Sleep 12 minutes (720s) per keepalive tick
+            for _ in range(12 * 60):
                 if not keepalive_running:
                     return
                 time.sleep(1)
-                
+
+            if render_url:
+                try:
+                    requests.get(f"{render_url}/health", timeout=10)
+                except Exception:
+                    pass
+
+            cycles += 1
+            if cycles % 2 != 0:
+                continue  # Full browser session verification every ~24 minutes
+
             cfg = get_config()
             accounts = cfg.get("accounts", [])
             if not accounts:
                 continue
-                
+
             log_event("🔄 Hesap oturumları canlı tutuluyor ve çerezler kontrol ediliyor...", "info")
             cfg_changed = False
-            
+
             for acc in accounts:
                 uname = acc.get("username")
                 auth = acc.get("auth_token")
                 if not uname or not auth:
                     continue
-                    
+
                 try:
                     res = browser_mgr.verify_and_refresh_session(uname)
                     if res.get("valid"):
@@ -304,14 +316,15 @@ def session_keepalive_worker():
                             cfg_changed = True
                         log_event(f"✅ @{uname} oturumu canlı ve aktif (Doğrulandı).", "info")
                     else:
-                        log_event(f"⚠️ @{uname} oturumu tazeleniyor (Onarılıyor)...", "warning")
+                        err = res.get("error", "Bilinmeyen")
+                        log_event(f"⚠️ @{uname} oturumu onarılıyor (Sebep: {err})...", "warning")
                         browser_mgr.create_session_from_cookies(uname, auth, acc.get("ct0"))
-                except Exception:
-                    pass
-                    
+                except Exception as ex:
+                    log_event(f"⚠️ @{uname} keepalive hatası: {ex}", "warning")
+
             if cfg_changed:
                 save_config(cfg)
-                
+
         except Exception:
             time.sleep(60)
 
@@ -367,8 +380,9 @@ def get_telegram_bridge() -> TelegramBridgeManager:
 
 def execute_scheduled_task(source: str = "Zamanlayıcı") -> dict:
     """
-    Executes automated chart generation, AI analysis, tweet posting and cross-boosting.
-    Supports multi-asset smart mix (BIST, Crypto, Gold, Oil, Forex).
+    Executes automated varied content generation (Charts, Live News, Cross-Market Pulse,
+    Top Movers, Community Debates) without repeating formats or openings, then posts
+    and updates anti-repetition history.
     """
     global rotation_counter
     ensure_sessions_restored()
@@ -383,117 +397,89 @@ def execute_scheduled_task(source: str = "Zamanlayıcı") -> dict:
     helpers = [a.get("username") for a in accounts if a.get("username") != analyst and browser_mgr.has_session(a.get("username"))]
 
     if not browser_mgr.has_session(analyst):
-        # Otomatik restore dene
-        acc_data = next((a for a in accounts if a.get("username","").lower() == analyst.lower()), None)
+        acc_data = next((a for a in accounts if a.get("username", "").lower() == analyst.lower()), None)
         if acc_data and acc_data.get("auth_token"):
-            browser_mgr.create_session_from_cookies(analyst, acc_data["auth_token"], acc_data.get("ct0",""))
+            browser_mgr.create_session_from_cookies(analyst, acc_data["auth_token"], acc_data.get("ct0", ""))
             log_event(f"[{source}] @{analyst} session otomatik restore edildi.", "info")
         else:
             log_event(f"[{source}] @{analyst} için oturum hazır değil.", "error")
             return {"success": False, "error": f"@{analyst} için oturum hazır değil"}
 
-    # 1. Select Asset Symbol
-    stock_sym = sched.get("stock_symbol", "auto_rotate")
-    if stock_sym in ("auto_rotate", "auto_rotate_all") or not stock_sym:
-        stock_sym = POPULAR_STOCKS[rotation_counter % len(POPULAR_STOCKS)]
-    elif stock_sym == "auto_rotate_crypto":
-        stock_sym = CRYPTO_STOCKS[rotation_counter % len(CRYPTO_STOCKS)]
-    elif stock_sym == "auto_rotate_bist":
-        stock_sym = BIST_STOCKS[rotation_counter % len(BIST_STOCKS)]
-    elif stock_sym == "auto_rotate_commodities":
-        stock_sym = COMMODITY_STOCKS[rotation_counter % len(COMMODITY_STOCKS)]
+    stock_pref = sched.get("stock_symbol", "auto_rotate_all")
+    if stock_pref == "auto_rotate_crypto":
+        symbol_pool = CRYPTO_STOCKS
+    elif stock_pref == "auto_rotate_bist":
+        symbol_pool = BIST_STOCKS
+    elif stock_pref == "auto_rotate_commodities":
+        symbol_pool = COMMODITY_STOCKS
+    else:
+        symbol_pool = POPULAR_STOCKS
 
-    # 2. Select Persona
     persona_key = sched.get("persona", "rotate")
     if persona_key == "rotate" or not persona_key:
         persona_key = PERSONAS[rotation_counter % len(PERSONAS)]
 
     rotation_counter += 1
-
-    # 3. Determine Post Type & Media Attachment
-    post_style = sched.get("post_style", "smart_mix")  # "smart_mix", "always_chart", "text_only"
-    now_tr = datetime.now(TURKEY_TZ)
-    hour = now_tr.hour
-
+    post_style = sched.get("post_style", "smart_mix")
     ai_gen = get_ai_generator()
+
+    plan = ai_gen.generate_smart_scheduled_post(
+        chart_service=chart_service,
+        market_data_svc=market_data,
+        news_service=news_service,
+        stocks_pool=symbol_pool,
+        persona_key=persona_key,
+        preferred_symbol=stock_pref,
+        post_style=post_style,
+    )
+    tweet_text = plan["text"]
+    media_sym = plan.get("media_symbol")
     media_path = None
-    tweet_kind = "chart"
-
-    if post_style == "smart_mix":
-        # Morning slot (07:30 - 10:30): 55% chance of a warm "Günaydın millet" tweet
-        if 7 <= hour <= 10 and (rotation_counter % 2 == 0):
-            tweet_kind = "community_morning"
-        # Evening slot (17:30 - 21:00): 45% chance of a closing/community tweet
-        elif 17 <= hour <= 21 and (rotation_counter % 2 == 1):
-            tweet_kind = "community_closing"
-        # Midday: 35% chance of pure-text market insight or psychology (no photo)
-        elif (rotation_counter % 3 == 0):
-            tweet_kind = "text_only"
-    elif post_style == "text_only":
-        tweet_kind = "text_only"
-
-    if tweet_kind == "community_morning":
-        tweet_text = ai_gen.generate_casual_community_tweet("morning", persona_key=persona_key)
-        media_path = None
-        log_event(f"⏰ [{source}] @{analyst} samimi 'Günaydın millet' tweeti paylaşıyor (Fotoğrafsız)...", "info")
-    elif tweet_kind == "community_closing":
-        tweet_text = ai_gen.generate_casual_community_tweet("closing", persona_key=persona_key)
-        media_path = None
-        log_event(f"⏰ [{source}] @{analyst} samimi seans kapanış tweeti paylaşıyor (Fotoğrafsız)...", "info")
-    elif tweet_kind == "text_only":
-        analysis = chart_service.analyze_symbol(stock_sym)
-        tweet_text = ai_gen.generate_chart_tweet(analysis, persona_key=persona_key)
-        media_path = None
-        log_event(f"⏰ [{source}] @{analyst} #{stock_sym} piyasa analizi paylaşıyor (Fotoğrafsız salt metin)...", "info")
-    else:
-        # Chart Analysis with Candlestick Image
-        chart_url = chart_service.generate_chart_image(stock_sym)
+    if media_sym and sched.get("attach_chart", True) and post_style != "text_only":
+        chart_url = chart_service.generate_chart_image(media_sym)
         if chart_url:
             filename = os.path.basename(chart_url.split("?")[0])
             media_path = str(STATIC_DIR / "charts" / filename)
-        analysis = chart_service.analyze_symbol(stock_sym)
-        tweet_text = ai_gen.generate_chart_tweet(analysis, persona_key=persona_key)
-        log_event(f"⏰ [{source}] @{analyst} #{stock_sym} TradingView mum grafiğiyle analiz paylaşıyor...", "info")
 
-    # 4. Post & Cross-Boost — thread-safe: kendi sync_playwright() aciyor
-    auto_boost = sched.get("auto_boost", True)
-    from playwright.sync_api import sync_playwright as _sp_sched
-    import json as _json_sched
+    log_event(
+        f"⏰ [{source}] @{analyst} paylaşım hazırladı ({plan['archetype']} / {plan['symbol']}"
+        f"{' + Grafik' if media_path else ' - Salt Metin'}): {tweet_text[:55]}...",
+        "info",
+    )
 
-    def _do_tweet_in_own_playwright(uname: str, tweet_text: str, media_path):
-        cookies = []
-        sf = browser_mgr.get_session_file(uname)
-        if sf.exists():
-            with open(sf, "r", encoding="utf-8") as _f:
-                cookies = _json_sched.load(_f).get("cookies", [])
-        with _sp_sched() as pw:
-            brw = pw.chromium.launch(
-                headless=True,
-                args=["--no-sandbox","--disable-setuid-sandbox","--disable-dev-shm-usage","--disable-gpu",
-                      "--disable-blink-features=AutomationControlled",
-                      "--user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"]
-            )
-            ctx = brw.new_context(viewport={"width":1280,"height":900}, locale="tr-TR", timezone_id="Europe/Istanbul")
-            if cookies:
-                ctx.add_cookies(cookies)
-            pg = ctx.new_page()
-            try:
-                acts = TwitterActions(pg)
-                result = acts.post_tweet(tweet_text, media_path=media_path)
-                return result
-            finally:
-                try: ctx.close()
-                except Exception: pass
-                try: brw.close()
-                except Exception: pass
+    def _post_once():
+        with browser_mgr.open_standalone_page(analyst, headless=True, save_on_exit=True) as page:
+            return TwitterActions(page).post_tweet(tweet_text, media_path=media_path)
 
-    res = _do_tweet_in_own_playwright(analyst, tweet_text, media_path)
+    res = None
+    for attempt in range(2):
+        try:
+            res = _post_once()
+            if res and res.get("success"):
+                break
+        except Exception as ex:
+            res = {"success": False, "error": str(ex)}
+        if attempt == 0:
+            log_event(f"⚠️ [{source}] İlk gönderim denemesi başarısız ({(res or {}).get('error')}), 12sn sonra tekrar deneniyor...", "warning")
+            time.sleep(12)
+
     if res and res.get("success"):
-        log_event(f"✅ [{source}] Tweet basariyla paylasıldi: {tweet_text[:60]}...", "success")
-    else:
-        log_event(f"❌ [{source}] Tweet gonderilemedi: {res.get('error','Bilinmeyen hata') if res else 'None response'}", "error")
+        ai_gen.record_post(plan["archetype"], plan["symbol"], tweet_text, plan.get("news_title", ""))
+        log_event(f"✅ [{source}] Tweet başarıyla paylaşıldı: {tweet_text[:65]}...", "success")
 
-    # 5. Check Watchlist Targets
+        tweet_url = res.get("tweet_url")
+        if sched.get("auto_boost", True) and helpers and tweet_url:
+            try:
+                pod_mgr = EngagementPodManager(browser_mgr, ai_gen)
+                pod_mgr.boost_tweet(tweet_url, helpers, headless=True, parent_tweet_text=tweet_text)
+                log_event(f"🚀 [{source}] {len(helpers)} hesapla karşılıklı kasma tamamlandı!", "success")
+            except Exception as bx:
+                log_event(f"⚠️ [{source}] Cross-boost hatası: {bx}", "warning")
+    else:
+        err_msg = res.get("error", "Bilinmeyen hata") if res else "Yanıt alınamadı"
+        log_event(f"❌ [{source}] Tweet gönderilemedi: {err_msg}", "error")
+        return {"success": False, "error": err_msg}
+
     watchlist = cfg.get("watchlist", [])
     if watchlist and helpers:
         monitor = get_watchlist_monitor()
@@ -501,13 +487,12 @@ def execute_scheduled_task(source: str = "Zamanlayıcı") -> dict:
             target_user = target.get("username") if isinstance(target, dict) else str(target)
             monitor.check_and_engage_target(target_user, helpers, headless=True)
 
-    # Update last run
     sched["last_run_epoch"] = time.time()
     sched["last_run_str"] = datetime.now(TURKEY_TZ).strftime("%Y-%m-%d %H:%M")
     cfg["scheduler"] = sched
     save_config(cfg)
 
-    return {"success": True, "tweet": tweet_text, "stock": stock_sym, "persona": persona_key}
+    return {"success": True, "tweet": tweet_text, "stock": plan["symbol"], "archetype": plan["archetype"], "persona": persona_key}
 
 scheduler_thread = None
 scheduler_running = False
@@ -597,6 +582,48 @@ async def startup_event():
 @app.get("/", response_class=HTMLResponse)
 async def serve_dashboard(request: Request):
     return templates.TemplateResponse(request=request, name="index.html")
+
+
+@app.get("/health")
+async def health_check():
+    return {
+        "ok": True,
+        "scheduler_running": scheduler_running,
+        "growth_running": growth_worker_running,
+        "keepalive_running": keepalive_running,
+    }
+
+
+@app.get("/api/settings/ai")
+async def get_ai_settings_endpoint():
+    cfg = get_config()
+    ai_cfg = cfg.get("ai_settings", {})
+    return {
+        "provider": ai_cfg.get("provider", "auto"),
+        "has_gemini_key": bool(ai_cfg.get("gemini_api_key") or os.getenv("GEMINI_API_KEY")),
+        "has_groq_key": bool(ai_cfg.get("groq_api_key") or os.getenv("GROQ_API_KEY")),
+    }
+
+
+class AISettingsPayload(BaseModel):
+    provider: str = "auto"
+    gemini_api_key: Optional[str] = ""
+    groq_api_key: Optional[str] = ""
+
+
+@app.post("/api/settings/ai")
+async def save_ai_settings_endpoint(payload: AISettingsPayload):
+    cfg = get_config()
+    curr = cfg.get("ai_settings", {})
+    curr["provider"] = payload.provider or "auto"
+    if payload.gemini_api_key is not None and payload.gemini_api_key.strip():
+        curr["gemini_api_key"] = payload.gemini_api_key.strip()
+    if payload.groq_api_key is not None and payload.groq_api_key.strip():
+        curr["groq_api_key"] = payload.groq_api_key.strip()
+    cfg["ai_settings"] = curr
+    save_config(cfg)
+    log_event(f"Yapay Zeka sağlayıcı ayarları güncellendi: {curr['provider']}", "success")
+    return {"success": True, "provider": curr["provider"]}
 
 @app.get("/api/status")
 async def get_system_status():
@@ -1053,7 +1080,10 @@ async def get_render_backup_code():
     import base64
     b64_val = base64.b64encode(raw_json.encode('utf-8')).decode('utf-8')
     has_env = bool(os.getenv("X_ACCOUNTS_DATA"))
-    has_disk = any(os.path.exists(p) and os.path.isdir(p) for p in ["/var/data", "/data", os.getenv("RENDER_DISK_PATH", "")])
+    disk_candidates = [os.getenv("RENDER_DISK_PATH", "")]
+    if os.name != "nt":
+        disk_candidates = ["/var/data", "/data"] + disk_candidates
+    has_disk = any(p and os.path.exists(p) and os.path.isdir(p) for p in disk_candidates)
     return {
         "success": True,
         "env_key": "X_ACCOUNTS_DATA",
@@ -1248,44 +1278,25 @@ async def post_tweet_endpoint(payload: PostTweetPayload, background_tasks: Backg
     log_event(f"@{uname} üzerinden tweet gönderimi başlatılıyor{' (Grafikli)' if media_file_path else ''}...", "info")
 
     def run_post_and_boost():
-        from playwright.sync_api import sync_playwright as _sp
         try:
-            cookies = []
-            session_file = browser_mgr.get_session_file(uname)
-            if session_file.exists():
-                import json as _json
-                with open(session_file, "r", encoding="utf-8") as _f:
-                    cookies = _json.load(_f).get("cookies", [])
-
-            with _sp() as pw:
-                browser = pw.chromium.launch(
-                    headless=True,
-                    args=["--no-sandbox","--disable-setuid-sandbox","--disable-dev-shm-usage","--disable-gpu",
-                          "--disable-blink-features=AutomationControlled",
-                          "--user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"]
-                )
-                context = browser.new_context(viewport={"width":1280,"height":900}, locale="tr-TR", timezone_id="Europe/Istanbul")
-                if cookies:
-                    context.add_cookies(cookies)
-                page = context.new_page()
-                try:
-                    actions = TwitterActions(page)
-                    res = actions.post_tweet(payload.text, media_path=media_file_path)
-                    if res.get("success"):
-                        log_event(f"Tweet basariyla paylasıldi: {payload.text[:60]}...", "success")
-                    else:
-                        log_event(f"Tweet gonderilemedi: {res.get('error','Bilinmeyen hata')}", "error")
-                finally:
-                    try:
-                        context.close()
-                    except Exception:
-                        pass
-                    try:
-                        browser.close()
-                    except Exception:
-                        pass
+            ai_gen = get_ai_generator()
+            with browser_mgr.open_standalone_page(uname, headless=True, save_on_exit=True) as page:
+                actions = TwitterActions(page)
+                res = actions.post_tweet(payload.text, media_path=media_file_path)
+                if res.get("success"):
+                    ai_gen.record_post("manual", payload.chart_symbol or "MANUAL", payload.text)
+                    log_event(f"✅ Tweet başarıyla paylaşıldı: {payload.text[:60]}...", "success")
+                    tweet_url = res.get("tweet_url")
+                    if payload.auto_boost and tweet_url:
+                        cfg = get_config()
+                        helpers = [a.get("username") for a in cfg.get("accounts", []) if a.get("username", "").lower() != uname.lower() and browser_mgr.has_session(a.get("username"))]
+                        if helpers:
+                            EngagementPodManager(browser_mgr, ai_gen).boost_tweet(tweet_url, helpers, headless=True, parent_tweet_text=payload.text)
+                            log_event(f"🚀 Tweet {len(helpers)} hesapla kasıldı!", "success")
+                else:
+                    log_event(f"❌ Tweet gönderilemedi: {res.get('error', 'Bilinmeyen hata')}", "error")
         except Exception as ex:
-            log_event(f"Tweet posting HATA: {ex}", "error")
+            log_event(f"❌ Tweet posting HATA: {ex}", "error")
 
     background_tasks.add_task(run_post_and_boost)
     return {"success": True, "message": "Tweet gönderim ve kasma işlemi arka planda başlatıldı"}
@@ -1362,17 +1373,12 @@ async def mutual_ring_boost(background_tasks: BackgroundTasks):
         custom_prompt = cmt_cfg.get("custom_prompt")
 
         for acc in accounts:
-            ctx = browser_mgr.launch_context(acc, headless=True)
             latest_url = None
             try:
-                page = ctx.new_page()
-                actions = TwitterActions(page)
-                latest_url = actions.get_latest_tweet_url_of_user(acc)
+                with browser_mgr.open_standalone_page(acc, headless=True, save_on_exit=False) as page:
+                    latest_url = TwitterActions(page).get_latest_tweet_url_of_user(acc)
             except Exception:
                 pass
-            finally:
-                ctx.close()
-                browser_mgr.stop()
 
             if latest_url:
                 helpers = [h for h in accounts if h.lower() != acc.lower()]
@@ -1400,21 +1406,22 @@ class AutopilotTogglePayload(BaseModel):
 
 @app.post("/api/autopilot/toggle")
 async def toggle_autopilot(payload: AutopilotTogglePayload):
-    global autopilot_thread, autopilot_running
     cfg = get_config()
     cfg["autopilot"] = {
         "enabled": payload.enabled,
         "interval_minutes": payload.interval_minutes
     }
+    sched = cfg.get("scheduler", dict(DEFAULT_SCHEDULER))
+    sched["enabled"] = payload.enabled
+    sched["interval_minutes"] = max(10, payload.interval_minutes)
+    cfg["scheduler"] = sched
     save_config(cfg)
 
-    if payload.enabled and not autopilot_running:
-        autopilot_running = True
-        autopilot_thread = threading.Thread(target=autopilot_worker, daemon=True)
-        autopilot_thread.start()
-        log_event(f"Otomatik Pilot AÇILDI ({payload.interval_minutes} dakikada bir paylaşım)", "success")
-    elif not payload.enabled and autopilot_running:
-        autopilot_running = False
+    if payload.enabled:
+        start_scheduler_worker()
+        log_event(f"Otomatik Pilot AÇILDI ({payload.interval_minutes} dakikada bir kontrol)", "success")
+    else:
+        stop_scheduler_worker()
         log_event("Otomatik Pilot KAPATILDI", "warning")
 
     return {"success": True, "autopilot": cfg["autopilot"]}
@@ -1439,24 +1446,39 @@ growth_worker_thread = None
 def growth_background_worker():
     global growth_worker_running
     log_event("🚀 1000 Organik Takipçi Kasma Motoru (7/24) devrede!", "success")
+    # Brief boot pause so HTTP server binds port before Playwright launches
+    for _ in range(15):
+        if not growth_worker_running:
+            return
+        time.sleep(1)
+
     while growth_worker_running:
         try:
             cfg = get_config()
             accounts = cfg.get("accounts", [])
             analyst = next((a.get("username") for a in accounts if a.get("role") == "analyst"), "Borsagenci")
-            
+
             ge = get_growth_engine()
             res = ge.run_full_organic_growth_cycle(analyst)
-            log_event(f"📈 Organik Büyüme: @{res.get('target')} takipçilerinden {res.get('follows_sent')} kişi takip edildi, {res.get('likes_sent')} tweet beğenildi.", "success")
-            
-            # Sleep 60-90 minutes between growth sprints for safety
-            sleep_sec = random.randint(3600, 5400)
+            err = res.get("follow_error") or res.get("like_error")
+            lvl = "warning" if err else "success"
+            err_txt = f" | Uyarı: {err}" if err else ""
+            log_event(
+                f"📈 Organik Büyüme #{res.get('cycles_run', 0)}: @{res.get('target')} takipçilerinden "
+                f"{res.get('follows_sent', 0)} takip, {res.get('keyword')} aramasında {res.get('likes_sent', 0)} beğeni, "
+                f"{res.get('replies_sent', 0)} yorum (Takipçi: {res.get('current_followers', 0)}){err_txt}",
+                lvl,
+            )
+
+            # Sleep 45-65 minutes between sprints
+            sleep_sec = random.randint(2700, 3900)
             for _ in range(sleep_sec):
                 if not growth_worker_running:
                     break
                 time.sleep(1)
-        except Exception:
-            time.sleep(120)
+        except Exception as ex:
+            log_event(f"❌ Büyüme Motoru döngü hatası: {ex}", "error")
+            time.sleep(180)
 
 @app.get("/api/growth/status")
 async def get_growth_status():
@@ -1479,7 +1501,8 @@ class GrowthTriggerPayload(BaseModel):
     target: Optional[str] = None
 
 @app.post("/api/growth/trigger_now")
-async def trigger_growth_now(payload: GrowthTriggerPayload, background_tasks: BackgroundTasks):
+async def trigger_growth_now(background_tasks: BackgroundTasks, payload: Optional[GrowthTriggerPayload] = None):
+    payload = payload or GrowthTriggerPayload()
     account = (payload.account or "Borsagenci").strip().lstrip("@")
     target = payload.target.strip().lstrip("@") if payload.target else None
     
