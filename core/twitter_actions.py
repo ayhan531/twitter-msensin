@@ -345,6 +345,7 @@ class TwitterActions:
 
     def update_profile(
         self,
+        account_name: str = "Borsagenci",
         display_name: Optional[str] = None,
         bio: Optional[str] = None,
         location: Optional[str] = None,
@@ -352,10 +353,11 @@ class TwitterActions:
         avatar_path: Optional[str] = None,
         banner_path: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Updates X profile name, bio, location, website, avatar and banner at x.com/settings/profile."""
+        """Opens x.com/{account_name} -> Edit Profile modal (or /settings/profile) and updates avatar, banner & bio."""
+        clean_user = account_name.strip().lstrip("@")
         try:
-            safe_print("[+] X profil ayarları açılıyor...")
-            resp = self.page.goto("https://x.com/settings/profile", wait_until="domcontentloaded", timeout=35000)
+            safe_print(f"[+] @{clean_user} profil sayfası açılıyor...")
+            resp = self.page.goto(f"https://x.com/{clean_user}", wait_until="domcontentloaded", timeout=35000)
             if resp and resp.status >= 400:
                 return {"success": False, "error": f"X HTTP {resp.status} engeli"}
             human_delay(3.0, 4.5)
@@ -363,8 +365,39 @@ class TwitterActions:
             if "login" in self.page.url or "i/flow" in self.page.url:
                 return {"success": False, "error": "Oturum geçersiz (login yönlendirmesi)"}
 
-            name_input = self.page.locator("input[name='displayName']:visible").first
-            name_input.wait_for(state="visible", timeout=15000)
+            edit_btn = self.page.locator(
+                "a[data-testid='editProfileButton']:visible, "
+                "a[href='/settings/profile']:visible, "
+                "button:has-text('Edit profile'):visible, "
+                "button:has-text('Profili düzenle'):visible"
+            ).first
+            if edit_btn.count() > 0:
+                edit_btn.click()
+                human_delay(2.5, 4.0)
+            else:
+                self.page.goto("https://x.com/settings/profile", wait_until="domcontentloaded", timeout=35000)
+                human_delay(3.0, 4.5)
+
+            scope = self.page.locator("[role='dialog']").last if self.page.locator("[role='dialog']").count() > 0 else self.page
+
+            # Locate Name / Bio / Location / Website flexibly
+            text_inputs = scope.locator("input:not([type='file']):not([type='hidden'])")
+            name_input = scope.locator("input[name='displayName'], input[autocomplete='name']").first
+            if name_input.count() == 0 and text_inputs.count() > 0:
+                name_input = text_inputs.nth(0)
+
+            try:
+                name_input.wait_for(state="visible", timeout=12000)
+            except Exception as wex:
+                diag_url = self.page.url
+                diag_inputs = []
+                try:
+                    for i in range(min(6, self.page.locator("input, textarea").count())):
+                        el = self.page.locator("input, textarea").nth(i)
+                        diag_inputs.append(f"{el.get_attribute('name') or ''}/{el.get_attribute('type') or ''}/{el.get_attribute('placeholder') or ''}")
+                except Exception:
+                    pass
+                return {"success": False, "error": f"{wex} | URL={diag_url} | inputs={diag_inputs}"}
 
             def _click_apply_crop():
                 time.sleep(1.5)
@@ -378,8 +411,10 @@ class TwitterActions:
                     btn.click()
                     time.sleep(1.8)
 
-            # Upload banner and avatar cleanly before saving text fields
-            file_inputs = self.page.locator("input[type='file']")
+            # Upload banner & avatar cleanly before filling text fields
+            file_inputs = scope.locator("input[type='file']")
+            if file_inputs.count() == 0:
+                file_inputs = self.page.locator("input[type='file']")
             input_count = file_inputs.count()
             if banner_path and os.path.exists(banner_path) and input_count >= 2:
                 try:
@@ -389,7 +424,9 @@ class TwitterActions:
                 except Exception as ex:
                     safe_print(f"[!] Kapak yükleme uyarısı: {ex}")
 
-            file_inputs = self.page.locator("input[type='file']")
+            file_inputs = scope.locator("input[type='file']")
+            if file_inputs.count() == 0:
+                file_inputs = self.page.locator("input[type='file']")
             input_count = file_inputs.count()
             if avatar_path and os.path.exists(avatar_path) and input_count >= 1:
                 try:
@@ -406,35 +443,45 @@ class TwitterActions:
                 time.sleep(0.4)
 
             if bio is not None:
-                bio_el = self.page.locator("textarea[name='description']:visible").first
+                bio_el = scope.locator("textarea[name='description'], textarea").first
                 if bio_el.count() > 0:
                     bio_el.click()
                     bio_el.fill(bio[:160])
                     time.sleep(0.4)
 
             if location is not None:
-                loc_el = self.page.locator("input[name='location']:visible").first
+                loc_el = scope.locator("input[name='location']").first
+                if loc_el.count() == 0 and text_inputs.count() > 1:
+                    loc_el = text_inputs.nth(1)
                 if loc_el.count() > 0:
                     loc_el.click()
                     loc_el.fill(location[:30])
                     time.sleep(0.4)
 
             if website is not None:
-                url_el = self.page.locator("input[name='url']:visible").first
+                url_el = scope.locator("input[name='url']").first
+                if url_el.count() == 0 and text_inputs.count() > 2:
+                    url_el = text_inputs.nth(2)
                 if url_el.count() > 0:
                     url_el.click()
                     url_el.fill(website[:100])
                     time.sleep(0.4)
 
-            save_btn = self.page.locator(
+            save_btn = scope.locator(
                 "button[data-testid='Profile_Save_Button']:visible, "
                 "button:text-is('Save'):visible, "
                 "button:text-is('Kaydet'):visible"
             ).first
+            if save_btn.count() == 0:
+                save_btn = self.page.locator(
+                    "button[data-testid='Profile_Save_Button']:visible, "
+                    "button:text-is('Save'):visible, "
+                    "button:text-is('Kaydet'):visible"
+                ).first
             save_btn.wait_for(state="visible", timeout=8000)
             save_btn.click()
             human_delay(3.5, 5.0)
             safe_print("[OK] X profil bilgileri kaydedildi!")
-            return {"success": True}
+            return {"success": True, "url": self.page.url}
         except Exception as e:
             return {"success": False, "error": str(e)}

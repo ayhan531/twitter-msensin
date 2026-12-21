@@ -1457,6 +1457,7 @@ def _apply_brand_profile_sync(
     banner_p = STATIC_DIR / "brand" / "banner_x.png"
     with browser_mgr.open_standalone_page(account, headless=True, save_on_exit=True, block_media=False) as page:
         res = TwitterActions(page).update_profile(
+            account_name=account,
             display_name=display_name or DEFAULT_BRAND_PROFILE["display_name"],
             bio=bio or DEFAULT_BRAND_PROFILE["bio"],
             location=location or DEFAULT_BRAND_PROFILE["location"],
