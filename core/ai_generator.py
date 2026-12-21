@@ -21,6 +21,7 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
+from core.trending_hashtags import enrich_tweet_with_trends
 from config.persona_prompts import (
     PERSONAS,
     BIST_ANALYST_SYSTEM_PROMPT,
@@ -599,6 +600,32 @@ class BISTContentGenerator:
                 return cand
         return pool[0]
 
+    def generate_purchasing_or_myth_tweet(self, persona_key: str = "temkinli_yatirimci") -> str:
+        """Generates a human, relatable investing myth-buster or purchasing-power story tweet."""
+        persona_data = PERSONAS.get(persona_key, PERSONAS["temkinli_yatirimci"])
+        prompt = (
+            "Türkiye'deki yatırımcılar için alım gücü, enflasyon, bileşik getiri veya yaygın bir yatırım yanılgısı "
+            "üzerine tam bir insan yazmış gibi samimi, şaşırtıcı ve paylaşmalık bir tweet yaz (145-220 karakter). "
+            "Mekanik (YTD) veya al-sat terimi koyma."
+        )
+        ai_res = self._call_llm(prompt, persona_data["system_prompt"])
+        if ai_res:
+            return enrich_tweet_with_trends(ai_res, "enflasyon altın borsa")
+
+        pool = [
+            "10 TL'lik hisse 500 TL'lik hisseden 'ucuz' değildir. Ucuzluğu adet fiyatı değil şirketin piyasa değeri ve kârlılığı belirler.",
+            "Kimse sosyal medyada yaptığı zararı paylaşmaz; herkes sadece tek yeşil ekranı gösterir. Sabırlı plan her zaman şovdan uzun yaşar.",
+            "5 yıl önce kenarda bekleyen TL bugün yarısı bile değil. Yastık altında nakit tutmak da aslında sessiz bir kayıp pozisyonudur.",
+            "İki günde zengin olma hayaliyle girenlerin çoğu iki ayda piyasaya küsüyor. Gerçek getiri zamana yayılan disiplinde gizli.",
+            "Herkes pasif gelir istiyor ama kimse ilk 2-3 yıl sabırla düzenli biriktirmeye katlanamıyor.",
+        ]
+        random.shuffle(pool)
+        for cand in pool:
+            enriched = enrich_tweet_with_trends(cand, "borsa ekonomi altın")
+            if not self._is_too_similar(enriched):
+                return enriched
+        return enrich_tweet_with_trends(pool[0], "borsa ekonomi")
+
     def generate_smart_scheduled_post(
         self,
         chart_service,
@@ -610,16 +637,14 @@ class BISTContentGenerator:
         post_style: str = "smart_mix",
     ) -> Dict[str, Any]:
         """
-        Generates a rich, varied scheduled tweet that avoids repeating recent archetypes,
-        symbols, headlines, or sentence openings.
-        Returns {"text": str, "media_symbol": Optional[str], "archetype": str, "news_title": str}
+        Generates human-sounding, trend-tagged content focusing on macro stories,
+        news commentary, myths, psychology, and market flow instead of repetitive buy/sell charts.
         """
         history = self.get_recent_history(15)
         recent_archetypes = [h.get("archetype", "") for h in history[-3:]]
         recent_symbols = [h.get("symbol", "").upper() for h in history[-4:]]
         recent_news = {h.get("news_title", "") for h in history}
 
-        # Pick symbol respecting preferred_symbol & avoiding last 4 used symbols
         fixed_symbol = preferred_symbol not in ("auto_rotate", "auto_rotate_all", "auto_rotate_bist", "auto_rotate_crypto", "auto_rotate_commodities", "")
         if fixed_symbol:
             chosen_sym = preferred_symbol.upper()
@@ -627,28 +652,20 @@ class BISTContentGenerator:
             candidates = [s for s in stocks_pool if s.upper() not in recent_symbols] or stocks_pool
             chosen_sym = random.choice(candidates)
 
-        # Decide archetype cleanly based on post_style
         if post_style == "always_chart":
             archetype = "chart_technical"
-        elif post_style == "text_only":
-            choices = ["breaking_news", "cross_market_pulse", "market_mover_spotlight", "community_debate"]
-            choices = [c for c in choices if c not in recent_archetypes[-2:]] or choices
-            archetype = random.choice(choices)
-        else:  # smart_mix — force genuine rotation across all 5 formats!
-            pool = ["chart_technical", "chart_technical", "breaking_news", "cross_market_pulse", "market_mover_spotlight", "community_debate"]
-            if "chart_technical" not in recent_archetypes[-2:]:
-                archetype = "chart_technical"
-            else:
-                filtered = [c for c in pool if c not in recent_archetypes[-2:]] or [c for c in pool if c != (recent_archetypes[-1] if recent_archetypes else "")]
-                archetype = random.choice(filtered or pool)
+        else:
+            # Creative human-first rotation: minimize plain buy/sell candle charts!
+            pool = ["breaking_news", "purchasing_myth", "cross_market_pulse", "community_debate", "market_mover_spotlight"]
+            filtered = [c for c in pool if c not in recent_archetypes[-2:]] or [c for c in pool if c != (recent_archetypes[-1] if recent_archetypes else "")]
+            archetype = random.choice(filtered or pool)
 
-        # Execute selected archetype with safe fallbacks
         if archetype == "breaking_news":
             news_list = news_service.fetch_latest_news(limit=12) or []
             fresh = [n for n in news_list if (n.get("title") or "")[:120] not in recent_news]
             if fresh:
                 chosen_news = random.choice(fresh[:5])
-                txt = self.generate_news_tweet(chosen_news, persona_key=persona_key)
+                txt = enrich_tweet_with_trends(self.generate_news_tweet(chosen_news, persona_key=persona_key), chosen_news.get("title", ""))
                 return {
                     "text": txt,
                     "media_symbol": None,
@@ -656,7 +673,17 @@ class BISTContentGenerator:
                     "symbol": "NEWS",
                     "news_title": (chosen_news.get("title") or "")[:120],
                 }
-            archetype = "cross_market_pulse"
+            archetype = "purchasing_myth"
+
+        if archetype == "purchasing_myth":
+            txt = self.generate_purchasing_or_myth_tweet(persona_key=persona_key)
+            return {
+                "text": txt,
+                "media_symbol": None,
+                "archetype": "purchasing_myth",
+                "symbol": "VIZYON",
+                "news_title": "",
+            }
 
         if archetype == "cross_market_pulse":
             try:
@@ -664,7 +691,7 @@ class BISTContentGenerator:
                 usd = chart_service.analyze_symbol("USDTRY")
                 gold = chart_service.analyze_symbol("ALTIN")
                 btc = chart_service.analyze_symbol("BTC")
-                txt = self.generate_cross_market_pulse(ov, usd, gold, btc, persona_key=persona_key)
+                txt = enrich_tweet_with_trends(self.generate_cross_market_pulse(ov, usd, gold, btc, persona_key=persona_key), "altın dolar btc borsa")
                 return {
                     "text": txt,
                     "media_symbol": None,
@@ -673,25 +700,25 @@ class BISTContentGenerator:
                     "news_title": "",
                 }
             except Exception:
-                archetype = "chart_technical"
+                archetype = "community_debate"
 
         if archetype == "market_mover_spotlight":
             try:
                 ov = market_data_svc.get_market_overview()
                 txt, spot_sym = self.generate_mover_spotlight(ov.get("stocks", []), ov.get("index"), persona_key=persona_key, exclude_symbols=recent_symbols)
-                attach_img = spot_sym if (post_style != "text_only" and random.random() < 0.65) else None
+                txt = enrich_tweet_with_trends(txt, spot_sym or "BIST100")
                 return {
                     "text": txt,
-                    "media_symbol": attach_img,
+                    "media_symbol": None,
                     "archetype": "market_mover_spotlight",
                     "symbol": spot_sym or "BIST100",
                     "news_title": "",
                 }
             except Exception:
-                archetype = "chart_technical"
+                archetype = "community_debate"
 
-        if archetype == "community_debate":
-            txt = self.generate_casual_community_tweet("auto", persona_key=persona_key)
+        if archetype == "community_debate" or post_style == "text_only":
+            txt = enrich_tweet_with_trends(self.generate_casual_community_tweet("auto", persona_key=persona_key), "borsa yatırım psikoloji")
             return {
                 "text": txt,
                 "media_symbol": None,
@@ -700,15 +727,15 @@ class BISTContentGenerator:
                 "news_title": "",
             }
 
-        # Default: chart_technical (with candlestick image)
+        # Explicit always_chart mode
         indicators = chart_service.analyze_symbol(chosen_sym)
         if indicators.get("error"):
             chosen_sym = random.choice(["THYAO", "BTC", "ALTIN", "XU100"])
             indicators = chart_service.analyze_symbol(chosen_sym)
-        txt = self.generate_chart_tweet(indicators, persona_key=persona_key)
+        txt = enrich_tweet_with_trends(self.generate_chart_tweet(indicators, persona_key=persona_key), chosen_sym)
         return {
             "text": txt,
-            "media_symbol": chosen_sym if post_style != "text_only" else None,
+            "media_symbol": chosen_sym,
             "archetype": "chart_technical",
             "symbol": chosen_sym,
             "news_title": "",

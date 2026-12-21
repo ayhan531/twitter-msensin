@@ -8,6 +8,7 @@ import os
 import re
 import time
 import random
+from pathlib import Path
 from typing import Optional, Dict, Any
 from playwright.sync_api import Page, TimeoutError as PlaywrightTimeoutError
 
@@ -365,6 +366,117 @@ class TwitterActions:
             if "login" in self.page.url or "i/flow/login" in self.page.url:
                 return {"success": False, "error": "Oturum geçersiz (login yönlendirmesi)"}
 
+            def _sync_x_profile_api() -> Dict[str, Any]:
+                """First-party same-origin X web API update inside Playwright context (bypassing UI wizard quirks)."""
+                import base64
+                api_res: Dict[str, Any] = {"api_profile": False, "api_avatar": False, "api_banner": False}
+                cookies = self.page.context.cookies("https://x.com")
+                ct0_val = next((c["value"] for c in cookies if c.get("name") == "ct0" and c.get("value")), "")
+                if not ct0_val:
+                    return {**api_res, "reason": "no_ct0"}
+
+                bearer = "AAAAAAAAAAAAAAAAAAAAANRILgAAAAAAnNwIzUejRCOuH5E6I8xnZz4puTs%3D1Zv7ttfk8LF81IUq16cHjhLTvJu4FA33AGWWjCpTnA"
+                if any(v is not None for v in (display_name, bio, location, website)):
+                    r1 = self.page.evaluate(
+                        """async ([bearer, ct0, paramsObj]) => {
+                            const body = new URLSearchParams();
+                            for (const [k, v] of Object.entries(paramsObj)) {
+                                if (v !== null && v !== undefined) body.set(k, v);
+                            }
+                            const r = await fetch("https://x.com/i/api/1.1/account/update_profile.json", {
+                                method: "POST",
+                                credentials: "include",
+                                headers: {
+                                    "authorization": "Bearer " + bearer,
+                                    "x-csrf-token": ct0,
+                                    "x-twitter-auth-type": "OAuth2Session",
+                                    "x-twitter-active-user": "yes",
+                                    "content-type": "application/x-www-form-urlencoded",
+                                },
+                                body: body.toString(),
+                            });
+                            return {status: r.status, text: await r.text()};
+                        }""",
+                        [bearer, ct0_val, {
+                            "name": (display_name or "")[:50],
+                            "description": (bio or "")[:160],
+                            "location": (location or "")[:30],
+                            "url": (website or "")[:100],
+                        }],
+                    )
+                    if r1.get("status") == 200:
+                        api_res["api_profile"] = True
+                    else:
+                        api_res["profile_err"] = f"{r1.get('status')}: {str(r1.get('text',''))[:120]}"
+
+                if avatar_path and os.path.exists(avatar_path):
+                    b64_av = base64.b64encode(Path(avatar_path).read_bytes()).decode("ascii")
+                    r2 = self.page.evaluate(
+                        """async ([bearer, ct0, b64]) => {
+                            const body = new URLSearchParams();
+                            body.set("image", b64);
+                            const r = await fetch("https://x.com/i/api/1.1/account/update_profile_image.json", {
+                                method: "POST",
+                                credentials: "include",
+                                headers: {
+                                    "authorization": "Bearer " + bearer,
+                                    "x-csrf-token": ct0,
+                                    "x-twitter-auth-type": "OAuth2Session",
+                                    "x-twitter-active-user": "yes",
+                                    "content-type": "application/x-www-form-urlencoded",
+                                },
+                                body: body.toString(),
+                            });
+                            return {status: r.status, text: await r.text()};
+                        }""",
+                        [bearer, ct0_val, b64_av],
+                    )
+                    if r2.get("status") == 200:
+                        api_res["api_avatar"] = True
+                    else:
+                        api_res["avatar_err"] = f"{r2.get('status')}: {str(r2.get('text',''))[:120]}"
+
+                if banner_path and os.path.exists(banner_path):
+                    b64_bn = base64.b64encode(Path(banner_path).read_bytes()).decode("ascii")
+                    r3 = self.page.evaluate(
+                        """async ([bearer, ct0, b64]) => {
+                            const body = new URLSearchParams();
+                            body.set("banner", b64);
+                            const r = await fetch("https://x.com/i/api/1.1/account/update_profile_banner.json", {
+                                method: "POST",
+                                credentials: "include",
+                                headers: {
+                                    "authorization": "Bearer " + bearer,
+                                    "x-csrf-token": ct0,
+                                    "x-twitter-auth-type": "OAuth2Session",
+                                    "x-twitter-active-user": "yes",
+                                    "content-type": "application/x-www-form-urlencoded",
+                                },
+                                body: body.toString(),
+                            });
+                            return {status: r.status, text: await r.text()};
+                        }""",
+                        [bearer, ct0_val, b64_bn],
+                    )
+                    if 200 <= int(r3.get("status", 0)) < 300:
+                        api_res["api_banner"] = True
+                    else:
+                        api_res["banner_err"] = f"{r3.get('status')}: {str(r3.get('text',''))[:120]}"
+
+                return api_res
+
+            # Try fast, deterministic same-origin X web API directly from authenticated x.com page first
+            api_diag = _sync_x_profile_api()
+            if api_diag.get("api_profile") or api_diag.get("api_avatar") or api_diag.get("api_banner"):
+                return {
+                    "success": True,
+                    "avatar_done": bool(api_diag.get("api_avatar")),
+                    "banner_done": bool(api_diag.get("api_banner")),
+                    "bio_done": bool(api_diag.get("api_profile")),
+                    "via": "x_web_api",
+                    "diag": api_diag,
+                }
+
             edit_btn = self.page.locator(
                 "a[data-testid='editProfileButton']:visible, "
                 "a[href='/settings/profile']:visible, "
@@ -575,7 +687,7 @@ class TwitterActions:
                 }
             return {
                 "success": False,
-                "error": f"Profil alanları güncellenemedi (URL={self.page.url})",
+                "error": f"Profil alanları güncellenemedi (URL={self.page.url}, api_diag={api_diag})",
             }
         except Exception as e:
             return {"success": False, "error": str(e)}

@@ -1440,8 +1440,8 @@ async def get_logs():
 # ----------------- ORGANIC GROWTH & 1000 FOLLOWER ENGINE -----------------
 
 DEFAULT_BRAND_PROFILE = {
-    "display_name": "BorsaGenç | Piyasa Terminali",
-    "bio": "BİST 100 • Kripto • Altın & Makro Analiz | Teknik seviyeler, piyasa psikolojisi ve 7/24 veri takibi. Paylaşımlar bilgi amaçlıdır (YTD).",
+    "display_name": "BorsaGenç | Piyasa & Gündem",
+    "bio": "Piyasa gürültüsünü temizliyoruz • BİST 100 • Altın • Makro & Yatırımcı Psikolojisi | Veriye dayalı notlar (Bilgi amaçlıdır).",
     "location": "İstanbul, Türkiye",
     "website": "https://borsagenci.onrender.com/dashboard",
 }
@@ -1467,7 +1467,7 @@ def _apply_brand_profile_sync(
         )
     if res.get("success"):
         cfg = get_config()
-        cfg["brand_profile_applied"] = True
+        cfg["brand_profile_v2_applied"] = True
         save_config(cfg)
     return res
 
@@ -1494,7 +1494,7 @@ def growth_background_worker():
     # Apply brand profile photo, banner & bio automatically once if not yet applied
     try:
         cfg_init = get_config()
-        if not cfg_init.get("brand_profile_applied"):
+        if not cfg_init.get("brand_profile_v2_applied"):
             analyst_init = next((a.get("username") for a in cfg_init.get("accounts", []) if a.get("role") == "analyst"), "Borsagenci")
             log_event(f"🎨 @{analyst_init} profil fotoğrafı, kapak ve biyografi otomatik güncelleniyor...", "info")
             prof_res = _apply_brand_profile_sync(analyst_init)
