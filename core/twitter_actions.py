@@ -391,6 +391,7 @@ class TwitterActions:
                             resp_p = self.page.context.request.post(
                                 ep,
                                 form=prof_form,
+                                timeout=6000,
                                 headers={
                                     "authorization": f"Bearer {bearer}",
                                     "x-csrf-token": ct0_val,
@@ -523,20 +524,24 @@ class TwitterActions:
                     "[role='button']:has-text('Skip'):visible, [role='button']:has-text('Atla'):visible, "
                     "[role='button']:has-text('Next'):visible, [role='button']:has-text('İleri'):visible"
                 )
-                btn = self.page.locator(next_sel).first
-                if btn.count() > 0 and not btn.is_disabled():
-                    btn.click()
-                    human_delay(2.0, 3.2)
-                    return True
+                try:
+                    btn = self.page.locator(next_sel).first
+                    if btn.count() > 0 and not btn.is_disabled():
+                        btn.click(timeout=4000, force=True)
+                        human_delay(1.5, 2.2)
+                        return True
+                except Exception:
+                    pass
                 return False
 
+            deadline = time.time() + 40.0
             # Handle initial Setup Profile Wizard (/i/flow/setup_profile)
             if "setup_profile" in self.page.url:
                 safe_print("[+] X 'Profili Ayarla' (setup_profile) sihirbazı algılandı, adımlar işleniyor...")
                 for _step in range(8):
-                    if "setup_profile" not in self.page.url:
+                    if time.time() > deadline or "setup_profile" not in self.page.url:
                         break
-                    human_delay(1.2, 2.0)
+                    human_delay(1.0, 1.5)
                     scope = self.page.locator("[role='dialog']").last if self.page.locator("[role='dialog']").count() > 0 else self.page
                     modal_txt = ""
                     try:
@@ -678,9 +683,9 @@ class TwitterActions:
                         "button:text-is('Kaydet'):visible"
                     ).first
                     if save_btn.count() > 0:
-                        save_btn.click()
+                        save_btn.click(timeout=5000, force=True)
                         bio_done = True
-                        human_delay(3.0, 4.5)
+                        human_delay(2.5, 3.5)
 
             if avatar_done or banner_done or bio_done:
                 return {
