@@ -3,10 +3,12 @@ Playwright Browser & Session Manager for X (Twitter)
 Handles persistent cookies, stealth configuration, human-like typing, and login automation.
 """
 
+import gc
 import os
 import json
 import time
 import random
+import threading
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Optional, Dict, Any, List
@@ -30,9 +32,19 @@ DEFAULT_LAUNCH_ARGS = [
     "--disable-dev-shm-usage",
     "--disable-gpu",
     "--disable-infobars",
+    "--disable-extensions",
+    "--disable-background-networking",
+    "--disable-component-update",
+    "--mute-audio",
+    "--no-first-run",
+    "--renderer-process-limit=1",
+    "--js-flags=--max-old-space-size=160",
     "--window-size=1280,900",
     "--lang=tr-TR,tr,en-US,en",
 ]
+
+# Serialize headless Chromium launches on low-RAM cloud tiers (e.g. 512MB Render) to prevent OOM 502 crashes.
+_BROWSER_LOCK = threading.RLock()
 
 def get_persistent_base_dir() -> Path:
     """Returns persistent disk directory on Linux cloud mounts, or project root locally."""
@@ -126,11 +138,11 @@ class TwitterBrowserManager:
         headless: bool = True,
         save_on_exit: bool = True,
         fallback_cookies: Optional[List[dict]] = None,
+        block_media: bool = False,
     ):
         """
-        Thread-safe context manager that spawns its own sync_playwright() in the calling thread.
-        Eliminates greenlet thread-switching crashes and applies Cloudflare/X stealth headers.
-        Yields Page.
+        Thread-safe & RAM-serialized context manager spawning an isolated sync_playwright() instance.
+        Optional block_media=True aborts heavy image/video/font fetches to cut RAM on Render 512MB tiers.
         """
         clean_name = account_name.strip().lstrip("@")
         session_file = self.get_session_file(clean_name)
@@ -142,40 +154,49 @@ class TwitterBrowserManager:
         if proxy_url:
             launch_kwargs["proxy"] = {"server": proxy_url}
 
-        with sync_playwright() as pw:
-            browser = pw.chromium.launch(**launch_kwargs)
-            ctx_opts: Dict[str, Any] = {
-                "user_agent": DEFAULT_USER_AGENT,
-                "viewport": {"width": 1280, "height": 900},
-                "locale": "tr-TR",
-                "timezone_id": "Europe/Istanbul",
-            }
-            if session_file.exists() and session_file.stat().st_size > 50:
-                ctx_opts["storage_state"] = str(session_file)
+        with _BROWSER_LOCK:
+            with sync_playwright() as pw:
+                browser = pw.chromium.launch(**launch_kwargs)
+                ctx_opts: Dict[str, Any] = {
+                    "user_agent": DEFAULT_USER_AGENT,
+                    "viewport": {"width": 1280, "height": 900},
+                    "locale": "tr-TR",
+                    "timezone_id": "Europe/Istanbul",
+                }
+                if session_file.exists() and session_file.stat().st_size > 50:
+                    ctx_opts["storage_state"] = str(session_file)
 
-            context = browser.new_context(**ctx_opts)
-            context.set_extra_http_headers(STEALTH_HEADERS)
-            context.add_init_script(STEALTH_INIT_SCRIPT)
-            if fallback_cookies and not (session_file.exists() and session_file.stat().st_size > 50):
-                context.add_cookies(fallback_cookies)
+                context = browser.new_context(**ctx_opts)
+                context.set_extra_http_headers(STEALTH_HEADERS)
+                context.add_init_script(STEALTH_INIT_SCRIPT)
+                if block_media:
+                    def _abort_heavy(route):
+                        if route.request.resource_type in ("image", "media", "font"):
+                            return route.abort()
+                        return route.continue_()
+                    context.route("**/*", _abort_heavy)
 
-            page = context.new_page()
-            try:
-                yield page
-                if save_on_exit:
+                if fallback_cookies and not (session_file.exists() and session_file.stat().st_size > 50):
+                    context.add_cookies(fallback_cookies)
+
+                page = context.new_page()
+                try:
+                    yield page
+                    if save_on_exit:
+                        try:
+                            self.save_session(context, clean_name)
+                        except Exception:
+                            pass
+                finally:
                     try:
-                        self.save_session(context, clean_name)
+                        context.close()
                     except Exception:
                         pass
-            finally:
-                try:
-                    context.close()
-                except Exception:
-                    pass
-                try:
-                    browser.close()
-                except Exception:
-                    pass
+                    try:
+                        browser.close()
+                    except Exception:
+                        pass
+                    gc.collect()
 
     def save_session(self, context: BrowserContext, account_name: str) -> Dict[str, str]:
         """Saves full browser storage state and extracts latest auth_token/ct0"""
@@ -261,7 +282,7 @@ class TwitterBrowserManager:
         """
         clean_name = account_name.strip().lstrip("@")
         try:
-            with self.open_standalone_page(clean_name, headless=True, save_on_exit=False) as page:
+            with self.open_standalone_page(clean_name, headless=True, save_on_exit=False, block_media=True) as page:
                 resp = page.goto("https://x.com/home", wait_until="domcontentloaded", timeout=35000)
                 status = resp.status if resp else 0
                 time.sleep(4)

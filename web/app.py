@@ -1439,6 +1439,37 @@ async def get_logs():
 
 # ----------------- ORGANIC GROWTH & 1000 FOLLOWER ENGINE -----------------
 
+DEFAULT_BRAND_PROFILE = {
+    "display_name": "BorsaGenç | Piyasa Terminali",
+    "bio": "BİST 100 • Kripto • Altın & Makro Analiz | Teknik seviyeler, piyasa psikolojisi ve 7/24 veri takibi. Paylaşımlar bilgi amaçlıdır (YTD).",
+    "location": "İstanbul, Türkiye",
+    "website": "https://borsagenci.onrender.com/dashboard",
+}
+
+def _apply_brand_profile_sync(
+    account: str = "Borsagenci",
+    display_name: Optional[str] = None,
+    bio: Optional[str] = None,
+    location: Optional[str] = None,
+    website: Optional[str] = None,
+) -> Dict[str, Any]:
+    avatar_p = STATIC_DIR / "brand" / "avatar.png"
+    banner_p = STATIC_DIR / "brand" / "banner_x.png"
+    with browser_mgr.open_standalone_page(account, headless=True, save_on_exit=True, block_media=False) as page:
+        res = TwitterActions(page).update_profile(
+            display_name=display_name or DEFAULT_BRAND_PROFILE["display_name"],
+            bio=bio or DEFAULT_BRAND_PROFILE["bio"],
+            location=location or DEFAULT_BRAND_PROFILE["location"],
+            website=website or DEFAULT_BRAND_PROFILE["website"],
+            avatar_path=str(avatar_p) if avatar_p.exists() else None,
+            banner_path=str(banner_p) if banner_p.exists() else None,
+        )
+    if res.get("success"):
+        cfg = get_config()
+        cfg["brand_profile_applied"] = True
+        save_config(cfg)
+    return res
+
 growth_engine = None
 
 def get_growth_engine() -> OrganicGrowthEngine:
@@ -1454,10 +1485,24 @@ def growth_background_worker():
     global growth_worker_running
     log_event("🚀 1000 Organik Takipçi Kasma Motoru (7/24) devrede!", "success")
     # Brief boot pause so HTTP server binds port before Playwright launches
-    for _ in range(15):
+    for _ in range(20):
         if not growth_worker_running:
             return
         time.sleep(1)
+
+    # Apply brand profile photo, banner & bio automatically once if not yet applied
+    try:
+        cfg_init = get_config()
+        if not cfg_init.get("brand_profile_applied"):
+            analyst_init = next((a.get("username") for a in cfg_init.get("accounts", []) if a.get("role") == "analyst"), "Borsagenci")
+            log_event(f"🎨 @{analyst_init} profil fotoğrafı, kapak ve biyografi otomatik güncelleniyor...", "info")
+            prof_res = _apply_brand_profile_sync(analyst_init)
+            if prof_res.get("success"):
+                log_event(f"✅ @{analyst_init} profil fotoğrafı, kapak görseli ve biyografisi güncellendi!", "success")
+            else:
+                log_event(f"⚠️ @{analyst_init} profil güncellemesi denendi: {prof_res.get('error', 'Bilinmeyen')}", "warning")
+    except Exception as p_ex:
+        log_event(f"⚠️ Otomatik profil kurulum hatası: {p_ex}", "warning")
 
     while growth_worker_running:
         try:
@@ -1477,11 +1522,11 @@ def growth_background_worker():
                 lvl,
             )
 
-            # Sleep longer (2h) if X returned 403 so Render IP cools down; otherwise 45-65 min
+            # Sleep 90 min on 403 block, otherwise 22-32 min for active organic growth within Render limits
             if err and "403" in str(err):
-                sleep_sec = 7200
+                sleep_sec = 5400
             else:
-                sleep_sec = random.randint(2700, 3900)
+                sleep_sec = random.randint(1320, 1920)
             for _ in range(sleep_sec):
                 if not growth_worker_running:
                     break
@@ -1489,6 +1534,27 @@ def growth_background_worker():
         except Exception as ex:
             log_event(f"❌ Büyüme Motoru döngü hatası: {ex}", "error")
             time.sleep(180)
+
+class ProfileUpdatePayload(BaseModel):
+    account: str = "Borsagenci"
+    display_name: Optional[str] = None
+    bio: Optional[str] = None
+    location: Optional[str] = None
+    website: Optional[str] = None
+
+@app.post("/api/profile/update")
+async def update_profile_endpoint(payload: Optional[ProfileUpdatePayload] = None):
+    payload = payload or ProfileUpdatePayload()
+    uname = (payload.account or "Borsagenci").strip().lstrip("@")
+    res = await asyncio.to_thread(
+        _apply_brand_profile_sync,
+        uname, payload.display_name, payload.bio, payload.location, payload.website
+    )
+    if res.get("success"):
+        log_event(f"✅ @{uname} profil fotoğrafı, kapak ve biyografi güncellendi!", "success")
+    else:
+        log_event(f"❌ @{uname} profil güncellenemedi: {res.get('error')}", "error")
+    return res
 
 @app.get("/api/growth/status")
 async def get_growth_status():

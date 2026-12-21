@@ -342,3 +342,99 @@ class TwitterActions:
         except Exception:
             pass
         return None
+
+    def update_profile(
+        self,
+        display_name: Optional[str] = None,
+        bio: Optional[str] = None,
+        location: Optional[str] = None,
+        website: Optional[str] = None,
+        avatar_path: Optional[str] = None,
+        banner_path: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Updates X profile name, bio, location, website, avatar and banner at x.com/settings/profile."""
+        try:
+            safe_print("[+] X profil ayarları açılıyor...")
+            resp = self.page.goto("https://x.com/settings/profile", wait_until="domcontentloaded", timeout=35000)
+            if resp and resp.status >= 400:
+                return {"success": False, "error": f"X HTTP {resp.status} engeli"}
+            human_delay(3.0, 4.5)
+
+            if "login" in self.page.url or "i/flow" in self.page.url:
+                return {"success": False, "error": "Oturum geçersiz (login yönlendirmesi)"}
+
+            name_input = self.page.locator("input[name='displayName']:visible").first
+            name_input.wait_for(state="visible", timeout=15000)
+
+            def _click_apply_crop():
+                time.sleep(1.5)
+                apply_sel = (
+                    "button[data-testid='applyButton']:visible, "
+                    "button:text-is('Apply'):visible, "
+                    "button:text-is('Uygula'):visible"
+                )
+                btn = self.page.locator(apply_sel).first
+                if btn.count() > 0:
+                    btn.click()
+                    time.sleep(1.8)
+
+            # Upload banner and avatar cleanly before saving text fields
+            file_inputs = self.page.locator("input[type='file']")
+            input_count = file_inputs.count()
+            if banner_path and os.path.exists(banner_path) and input_count >= 2:
+                try:
+                    file_inputs.nth(0).set_input_files(banner_path)
+                    _click_apply_crop()
+                    safe_print("[OK] Kapak fotoğrafı yüklendi.")
+                except Exception as ex:
+                    safe_print(f"[!] Kapak yükleme uyarısı: {ex}")
+
+            file_inputs = self.page.locator("input[type='file']")
+            input_count = file_inputs.count()
+            if avatar_path and os.path.exists(avatar_path) and input_count >= 1:
+                try:
+                    idx = 1 if input_count >= 2 else 0
+                    file_inputs.nth(idx).set_input_files(avatar_path)
+                    _click_apply_crop()
+                    safe_print("[OK] Profil fotoğrafı yüklendi.")
+                except Exception as ex:
+                    safe_print(f"[!] Profil foto yükleme uyarısı: {ex}")
+
+            if display_name is not None:
+                name_input.click()
+                name_input.fill(display_name[:50])
+                time.sleep(0.4)
+
+            if bio is not None:
+                bio_el = self.page.locator("textarea[name='description']:visible").first
+                if bio_el.count() > 0:
+                    bio_el.click()
+                    bio_el.fill(bio[:160])
+                    time.sleep(0.4)
+
+            if location is not None:
+                loc_el = self.page.locator("input[name='location']:visible").first
+                if loc_el.count() > 0:
+                    loc_el.click()
+                    loc_el.fill(location[:30])
+                    time.sleep(0.4)
+
+            if website is not None:
+                url_el = self.page.locator("input[name='url']:visible").first
+                if url_el.count() > 0:
+                    url_el.click()
+                    url_el.fill(website[:100])
+                    time.sleep(0.4)
+
+            save_btn = self.page.locator(
+                "button[data-testid='Profile_Save_Button']:visible, "
+                "button:text-is('Save'):visible, "
+                "button:text-is('Kaydet'):visible"
+            ).first
+            save_btn.wait_for(state="visible", timeout=8000)
+            save_btn.click()
+            human_delay(3.5, 5.0)
+            safe_print("[OK] X profil bilgileri kaydedildi!")
+            return {"success": True}
+        except Exception as e:
+            return {"success": False, "error": str(e)}
