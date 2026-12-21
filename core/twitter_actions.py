@@ -353,7 +353,7 @@ class TwitterActions:
         avatar_path: Optional[str] = None,
         banner_path: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Opens x.com/{account_name} -> Edit Profile modal (or /settings/profile) and updates avatar, banner & bio."""
+        """Updates X profile handling both initial /i/flow/setup_profile wizard and /settings/profile modal."""
         clean_user = account_name.strip().lstrip("@")
         try:
             safe_print(f"[+] @{clean_user} profil sayfası açılıyor...")
@@ -362,12 +362,15 @@ class TwitterActions:
                 return {"success": False, "error": f"X HTTP {resp.status} engeli"}
             human_delay(3.0, 4.5)
 
-            if "login" in self.page.url or "i/flow" in self.page.url:
+            if "login" in self.page.url or "i/flow/login" in self.page.url:
                 return {"success": False, "error": "Oturum geçersiz (login yönlendirmesi)"}
 
             edit_btn = self.page.locator(
                 "a[data-testid='editProfileButton']:visible, "
                 "a[href='/settings/profile']:visible, "
+                "a[href='/i/flow/setup_profile']:visible, "
+                "button:has-text('Set up profile'):visible, "
+                "button:has-text('Profili ayarla'):visible, "
                 "button:has-text('Edit profile'):visible, "
                 "button:has-text('Profili düzenle'):visible"
             ).first
@@ -377,27 +380,6 @@ class TwitterActions:
             else:
                 self.page.goto("https://x.com/settings/profile", wait_until="domcontentloaded", timeout=35000)
                 human_delay(3.0, 4.5)
-
-            scope = self.page.locator("[role='dialog']").last if self.page.locator("[role='dialog']").count() > 0 else self.page
-
-            # Locate Name / Bio / Location / Website flexibly
-            text_inputs = scope.locator("input:not([type='file']):not([type='hidden'])")
-            name_input = scope.locator("input[name='displayName'], input[autocomplete='name']").first
-            if name_input.count() == 0 and text_inputs.count() > 0:
-                name_input = text_inputs.nth(0)
-
-            try:
-                name_input.wait_for(state="visible", timeout=12000)
-            except Exception as wex:
-                diag_url = self.page.url
-                diag_inputs = []
-                try:
-                    for i in range(min(6, self.page.locator("input, textarea").count())):
-                        el = self.page.locator("input, textarea").nth(i)
-                        diag_inputs.append(f"{el.get_attribute('name') or ''}/{el.get_attribute('type') or ''}/{el.get_attribute('placeholder') or ''}")
-                except Exception:
-                    pass
-                return {"success": False, "error": f"{wex} | URL={diag_url} | inputs={diag_inputs}"}
 
             def _click_apply_crop():
                 time.sleep(1.5)
@@ -411,77 +393,189 @@ class TwitterActions:
                     btn.click()
                     time.sleep(1.8)
 
-            # Upload banner & avatar cleanly before filling text fields
-            file_inputs = scope.locator("input[type='file']")
-            if file_inputs.count() == 0:
-                file_inputs = self.page.locator("input[type='file']")
-            input_count = file_inputs.count()
-            if banner_path and os.path.exists(banner_path) and input_count >= 2:
-                try:
-                    file_inputs.nth(0).set_input_files(banner_path)
-                    _click_apply_crop()
-                    safe_print("[OK] Kapak fotoğrafı yüklendi.")
-                except Exception as ex:
-                    safe_print(f"[!] Kapak yükleme uyarısı: {ex}")
-
-            file_inputs = scope.locator("input[type='file']")
-            if file_inputs.count() == 0:
-                file_inputs = self.page.locator("input[type='file']")
-            input_count = file_inputs.count()
-            if avatar_path and os.path.exists(avatar_path) and input_count >= 1:
-                try:
-                    idx = 1 if input_count >= 2 else 0
-                    file_inputs.nth(idx).set_input_files(avatar_path)
-                    _click_apply_crop()
-                    safe_print("[OK] Profil fotoğrafı yüklendi.")
-                except Exception as ex:
-                    safe_print(f"[!] Profil foto yükleme uyarısı: {ex}")
-
-            if display_name is not None:
-                name_input.click()
-                name_input.fill(display_name[:50])
-                time.sleep(0.4)
-
-            if bio is not None:
-                bio_el = scope.locator("textarea[name='description'], textarea").first
-                if bio_el.count() > 0:
-                    bio_el.click()
-                    bio_el.fill(bio[:160])
-                    time.sleep(0.4)
-
-            if location is not None:
-                loc_el = scope.locator("input[name='location']").first
-                if loc_el.count() == 0 and text_inputs.count() > 1:
-                    loc_el = text_inputs.nth(1)
-                if loc_el.count() > 0:
-                    loc_el.click()
-                    loc_el.fill(location[:30])
-                    time.sleep(0.4)
-
-            if website is not None:
-                url_el = scope.locator("input[name='url']").first
-                if url_el.count() == 0 and text_inputs.count() > 2:
-                    url_el = text_inputs.nth(2)
-                if url_el.count() > 0:
-                    url_el.click()
-                    url_el.fill(website[:100])
-                    time.sleep(0.4)
-
-            save_btn = scope.locator(
-                "button[data-testid='Profile_Save_Button']:visible, "
-                "button:text-is('Save'):visible, "
-                "button:text-is('Kaydet'):visible"
-            ).first
-            if save_btn.count() == 0:
-                save_btn = self.page.locator(
-                    "button[data-testid='Profile_Save_Button']:visible, "
+            def _click_wizard_next():
+                next_sel = (
+                    "button[data-testid='ocfSettingsListNextButton']:visible, "
+                    "button:text-is('Next'):visible, "
+                    "button:text-is('İleri'):visible, "
                     "button:text-is('Save'):visible, "
-                    "button:text-is('Kaydet'):visible"
-                ).first
-            save_btn.wait_for(state="visible", timeout=8000)
-            save_btn.click()
-            human_delay(3.5, 5.0)
-            safe_print("[OK] X profil bilgileri kaydedildi!")
-            return {"success": True, "url": self.page.url}
+                    "button:text-is('Kaydet'):visible, "
+                    "button:text-is('See profile'):visible, "
+                    "button:text-is('Profili gör'):visible, "
+                    "button:has-text('Skip for now'):visible, "
+                    "button:has-text('Şimdilik atla'):visible"
+                )
+                btn = self.page.locator(next_sel).first
+                if btn.count() > 0 and not btn.is_disabled():
+                    btn.click()
+                    human_delay(2.0, 3.2)
+                    return True
+                return False
+
+            # Handle initial Setup Profile Wizard (/i/flow/setup_profile)
+            avatar_done = False
+            banner_done = False
+            bio_done = False
+            if "setup_profile" in self.page.url:
+                safe_print("[+] X 'Profili Ayarla' (setup_profile) sihirbazı algılandı, adımlar işleniyor...")
+                for _step in range(8):
+                    if "setup_profile" not in self.page.url:
+                        break
+                    scope = self.page.locator("[role='dialog']").last if self.page.locator("[role='dialog']").count() > 0 else self.page
+                    modal_txt = ""
+                    try:
+                        modal_txt = (scope.inner_text() or "").lower()
+                    except Exception:
+                        pass
+
+                    if "your profile is updated" in modal_txt or "profilin güncellendi" in modal_txt:
+                        _click_wizard_next()
+                        break
+
+                    f_in = scope.locator("input[type='file']")
+                    if f_in.count() == 0:
+                        f_in = self.page.locator("input[type='file']")
+                    if f_in.count() > 0:
+                        is_header_step = any(k in modal_txt for k in ("header", "banner", "kapak")) or avatar_done
+                        if is_header_step and not banner_done and banner_path and os.path.exists(banner_path):
+                            try:
+                                f_in.first.set_input_files(banner_path)
+                                _click_apply_crop()
+                                banner_done = True
+                                safe_print("[OK] Sihirbaz: Kapak fotoğrafı yüklendi.")
+                            except Exception as ex:
+                                safe_print(f"[!] Kapak yükleme hatası: {ex}")
+                        elif not avatar_done and avatar_path and os.path.exists(avatar_path):
+                            try:
+                                f_in.first.set_input_files(avatar_path)
+                                _click_apply_crop()
+                                avatar_done = True
+                                safe_print("[OK] Sihirbaz: Profil fotoğrafı yüklendi.")
+                            except Exception as ex:
+                                safe_print(f"[!] Avatar yükleme hatası: {ex}")
+                        _click_wizard_next()
+                        continue
+
+                    ta = scope.locator("textarea:visible").first
+                    if ta.count() > 0 and not bio_done and bio is not None:
+                        ta.click()
+                        ta.fill(bio[:160])
+                        bio_done = True
+                        time.sleep(0.5)
+                        safe_print("[OK] Sihirbaz: Biyografi yazıldı.")
+                        _click_wizard_next()
+                        continue
+
+                    # Location / Name inputs inside setup wizard if present
+                    txt_in = scope.locator("input:not([type='file']):not([type='hidden']):visible")
+                    if txt_in.count() > 0:
+                        inp = txt_in.first
+                        if any(k in modal_txt for k in ("location", "konum", "nerede")) and location:
+                            inp.click()
+                            inp.fill(location[:30])
+                            time.sleep(0.4)
+                        elif any(k in modal_txt for k in ("name", "isim", "adınız")) and display_name and "username" not in modal_txt:
+                            inp.click()
+                            inp.fill(display_name[:50])
+                            time.sleep(0.4)
+
+                    if not _click_wizard_next():
+                        break
+
+                human_delay(2.0, 3.0)
+                if avatar_done or bio_done or banner_done:
+                    # Also try opening standard /settings/profile once to set displayName & website URL if needed
+                    try:
+                        self.page.goto("https://x.com/settings/profile", wait_until="domcontentloaded", timeout=25000)
+                        human_delay(2.0, 3.0)
+                    except Exception:
+                        pass
+
+            # Standard Edit Profile dialog (/settings/profile) — update displayName, website, etc.
+            if "setup_profile" not in self.page.url:
+                scope = self.page.locator("[role='dialog']").last if self.page.locator("[role='dialog']").count() > 0 else self.page
+                text_inputs = scope.locator("input:not([type='file']):not([type='hidden'])")
+                name_input = scope.locator("input[name='displayName'], input[autocomplete='name']").first
+                if name_input.count() == 0 and text_inputs.count() > 0:
+                    name_input = text_inputs.nth(0)
+
+                if name_input.count() > 0 and name_input.is_visible():
+                    if not banner_done:
+                        file_inputs = scope.locator("input[type='file']")
+                        if file_inputs.count() == 0:
+                            file_inputs = self.page.locator("input[type='file']")
+                        if banner_path and os.path.exists(banner_path) and file_inputs.count() >= 2:
+                            try:
+                                file_inputs.nth(0).set_input_files(banner_path)
+                                _click_apply_crop()
+                                banner_done = True
+                            except Exception:
+                                pass
+
+                    if not avatar_done:
+                        file_inputs = scope.locator("input[type='file']")
+                        if file_inputs.count() == 0:
+                            file_inputs = self.page.locator("input[type='file']")
+                        if avatar_path and os.path.exists(avatar_path) and file_inputs.count() >= 1:
+                            try:
+                                idx = 1 if file_inputs.count() >= 2 else 0
+                                file_inputs.nth(idx).set_input_files(avatar_path)
+                                _click_apply_crop()
+                                avatar_done = True
+                            except Exception:
+                                pass
+
+                    if display_name is not None:
+                        name_input.click()
+                        name_input.fill(display_name[:50])
+                        time.sleep(0.4)
+
+                    if bio is not None and not bio_done:
+                        bio_el = scope.locator("textarea[name='description'], textarea").first
+                        if bio_el.count() > 0:
+                            bio_el.click()
+                            bio_el.fill(bio[:160])
+                            bio_done = True
+                            time.sleep(0.4)
+
+                    if location is not None:
+                        loc_el = scope.locator("input[name='location']").first
+                        if loc_el.count() == 0 and text_inputs.count() > 1:
+                            loc_el = text_inputs.nth(1)
+                        if loc_el.count() > 0:
+                            loc_el.click()
+                            loc_el.fill(location[:30])
+                            time.sleep(0.4)
+
+                    if website is not None:
+                        url_el = scope.locator("input[name='url']").first
+                        if url_el.count() == 0 and text_inputs.count() > 2:
+                            url_el = text_inputs.nth(2)
+                        if url_el.count() > 0:
+                            url_el.click()
+                            url_el.fill(website[:100])
+                            time.sleep(0.4)
+
+                    save_btn = scope.locator(
+                        "button[data-testid='Profile_Save_Button']:visible, "
+                        "button:text-is('Save'):visible, "
+                        "button:text-is('Kaydet'):visible"
+                    ).first
+                    if save_btn.count() > 0:
+                        save_btn.click()
+                        human_delay(3.0, 4.5)
+
+            if avatar_done or banner_done or bio_done:
+                return {
+                    "success": True,
+                    "avatar_done": avatar_done,
+                    "banner_done": banner_done,
+                    "bio_done": bio_done,
+                    "url": self.page.url,
+                }
+            return {
+                "success": False,
+                "error": f"Profil alanları güncellenemedi (URL={self.page.url})",
+            }
         except Exception as e:
             return {"success": False, "error": str(e)}

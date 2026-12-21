@@ -1499,7 +1499,11 @@ def growth_background_worker():
             log_event(f"🎨 @{analyst_init} profil fotoğrafı, kapak ve biyografi otomatik güncelleniyor...", "info")
             prof_res = _apply_brand_profile_sync(analyst_init)
             if prof_res.get("success"):
-                log_event(f"✅ @{analyst_init} profil fotoğrafı, kapak görseli ve biyografisi güncellendi!", "success")
+                log_event(
+                    f"✅ @{analyst_init} profil güncellendi "
+                    f"(avatar={prof_res.get('avatar_done')}, kapak={prof_res.get('banner_done')}, bio={prof_res.get('bio_done')})!",
+                    "success",
+                )
             else:
                 log_event(f"⚠️ @{analyst_init} profil güncellemesi denendi: {prof_res.get('error', 'Bilinmeyen')}", "warning")
     except Exception as p_ex:
