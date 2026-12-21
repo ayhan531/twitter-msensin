@@ -1465,9 +1465,9 @@ def _apply_brand_profile_sync(
             avatar_path=str(avatar_p) if avatar_p.exists() else None,
             banner_path=str(banner_p) if banner_p.exists() else None,
         )
-    if res.get("success"):
+    if res.get("success") and res.get("bio_done"):
         cfg = get_config()
-        cfg["brand_profile_v2_applied"] = True
+        cfg["brand_profile_v3_applied"] = True
         save_config(cfg)
     return res
 
@@ -1494,7 +1494,7 @@ def growth_background_worker():
     # Apply brand profile photo, banner & bio automatically once if not yet applied
     try:
         cfg_init = get_config()
-        if not cfg_init.get("brand_profile_v2_applied"):
+        if not cfg_init.get("brand_profile_v3_applied"):
             analyst_init = next((a.get("username") for a in cfg_init.get("accounts", []) if a.get("role") == "analyst"), "Borsagenci")
             log_event(f"🎨 @{analyst_init} profil fotoğrafı, kapak ve biyografi otomatik güncelleniyor...", "info")
             prof_res = _apply_brand_profile_sync(analyst_init)

@@ -377,37 +377,36 @@ class TwitterActions:
 
                 bearer = "AAAAAAAAAAAAAAAAAAAAANRILgAAAAAAnNwIzUejRCOuH5E6I8xnZz4puTs%3D1Zv7ttfk8LF81IUq16cHjhLTvJu4FA33AGWWjCpTnA"
                 if any(v is not None for v in (display_name, bio, location, website)):
-                    r1 = self.page.evaluate(
-                        """async ([bearer, ct0, paramsObj]) => {
-                            const body = new URLSearchParams();
-                            for (const [k, v] of Object.entries(paramsObj)) {
-                                if (v !== null && v !== undefined) body.set(k, v);
-                            }
-                            const r = await fetch("https://x.com/i/api/1.1/account/update_profile.json", {
-                                method: "POST",
-                                credentials: "include",
-                                headers: {
-                                    "authorization": "Bearer " + bearer,
-                                    "x-csrf-token": ct0,
+                    prof_form = {
+                        "name": (display_name or "")[:50],
+                        "description": (bio or "")[:160],
+                        "location": (location or "")[:30],
+                        "url": (website or "")[:100],
+                    }
+                    for ep in (
+                        "https://api.x.com/1.1/account/update_profile.json",
+                        "https://x.com/i/api/1.1/account/update_profile.json",
+                    ):
+                        try:
+                            resp_p = self.page.context.request.post(
+                                ep,
+                                form=prof_form,
+                                headers={
+                                    "authorization": f"Bearer {bearer}",
+                                    "x-csrf-token": ct0_val,
                                     "x-twitter-auth-type": "OAuth2Session",
                                     "x-twitter-active-user": "yes",
-                                    "content-type": "application/x-www-form-urlencoded",
+                                    "referer": "https://x.com/settings/profile",
+                                    "origin": "https://x.com",
                                 },
-                                body: body.toString(),
-                            });
-                            return {status: r.status, text: await r.text()};
-                        }""",
-                        [bearer, ct0_val, {
-                            "name": (display_name or "")[:50],
-                            "description": (bio or "")[:160],
-                            "location": (location or "")[:30],
-                            "url": (website or "")[:100],
-                        }],
-                    )
-                    if r1.get("status") == 200:
-                        api_res["api_profile"] = True
-                    else:
-                        api_res["profile_err"] = f"{r1.get('status')}: {str(r1.get('text',''))[:120]}"
+                            )
+                            if resp_p.status == 200:
+                                api_res["api_profile"] = True
+                                api_res["profile_ep"] = ep
+                                break
+                            api_res["profile_err"] = f"{ep} -> {resp_p.status}: {resp_p.text()[:120]}"
+                        except Exception as pex:
+                            api_res["profile_err"] = f"{ep} -> {pex}"
 
                 if avatar_path and os.path.exists(avatar_path):
                     b64_av = base64.b64encode(Path(avatar_path).read_bytes()).decode("ascii")
@@ -465,17 +464,24 @@ class TwitterActions:
 
                 return api_res
 
-            # Try fast, deterministic same-origin X web API directly from authenticated x.com page first
+            # Try fast, deterministic X web API first; only finish immediately if bio/name ALSO updated!
             api_diag = _sync_x_profile_api()
-            if api_diag.get("api_profile") or api_diag.get("api_avatar") or api_diag.get("api_banner"):
+            avatar_done = bool(api_diag.get("api_avatar"))
+            banner_done = bool(api_diag.get("api_banner"))
+            bio_done = bool(api_diag.get("api_profile"))
+            if avatar_done and banner_done and bio_done:
                 return {
                     "success": True,
-                    "avatar_done": bool(api_diag.get("api_avatar")),
-                    "banner_done": bool(api_diag.get("api_banner")),
-                    "bio_done": bool(api_diag.get("api_profile")),
+                    "avatar_done": True,
+                    "banner_done": True,
+                    "bio_done": True,
                     "via": "x_web_api",
                     "diag": api_diag,
                 }
+
+            # Refresh profile page so any newly uploaded avatar/banner updates Edit vs Set Up state
+            self.page.goto(f"https://x.com/{clean_user}", wait_until="domcontentloaded", timeout=35000)
+            human_delay(2.5, 3.8)
 
             edit_btn = self.page.locator(
                 "a[data-testid='editProfileButton']:visible, "
@@ -508,14 +514,14 @@ class TwitterActions:
             def _click_wizard_next():
                 next_sel = (
                     "button[data-testid='ocfSettingsListNextButton']:visible, "
-                    "button:text-is('Next'):visible, "
-                    "button:text-is('İleri'):visible, "
-                    "button:text-is('Save'):visible, "
-                    "button:text-is('Kaydet'):visible, "
-                    "button:text-is('See profile'):visible, "
-                    "button:text-is('Profili gör'):visible, "
-                    "button:has-text('Skip for now'):visible, "
-                    "button:has-text('Şimdilik atla'):visible"
+                    "[role='button'][data-testid='ocfSettingsListNextButton']:visible, "
+                    "button:text-is('Next'):visible, button:text-is('İleri'):visible, "
+                    "button:text-is('Save'):visible, button:text-is('Kaydet'):visible, "
+                    "button:text-is('Done'):visible, button:text-is('Bitti'):visible, "
+                    "button:has-text('See profile'):visible, button:has-text('Profili gör'):visible, "
+                    "button:has-text('Skip'):visible, button:has-text('Atla'):visible, "
+                    "[role='button']:has-text('Skip'):visible, [role='button']:has-text('Atla'):visible, "
+                    "[role='button']:has-text('Next'):visible, [role='button']:has-text('İleri'):visible"
                 )
                 btn = self.page.locator(next_sel).first
                 if btn.count() > 0 and not btn.is_disabled():
@@ -525,14 +531,12 @@ class TwitterActions:
                 return False
 
             # Handle initial Setup Profile Wizard (/i/flow/setup_profile)
-            avatar_done = False
-            banner_done = False
-            bio_done = False
             if "setup_profile" in self.page.url:
                 safe_print("[+] X 'Profili Ayarla' (setup_profile) sihirbazı algılandı, adımlar işleniyor...")
                 for _step in range(8):
                     if "setup_profile" not in self.page.url:
                         break
+                    human_delay(1.2, 2.0)
                     scope = self.page.locator("[role='dialog']").last if self.page.locator("[role='dialog']").count() > 0 else self.page
                     modal_txt = ""
                     try:
@@ -675,6 +679,7 @@ class TwitterActions:
                     ).first
                     if save_btn.count() > 0:
                         save_btn.click()
+                        bio_done = True
                         human_delay(3.0, 4.5)
 
             if avatar_done or banner_done or bio_done:
@@ -684,6 +689,7 @@ class TwitterActions:
                     "banner_done": banner_done,
                     "bio_done": bio_done,
                     "url": self.page.url,
+                    "diag": api_diag,
                 }
             return {
                 "success": False,
