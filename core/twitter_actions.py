@@ -480,9 +480,12 @@ class TwitterActions:
                     "diag": api_diag,
                 }
 
-            # Refresh profile page so any newly uploaded avatar/banner updates Edit vs Set Up state
-            self.page.goto(f"https://x.com/{clean_user}", wait_until="domcontentloaded", timeout=35000)
-            human_delay(2.5, 3.8)
+            # Refresh profile page cleanly if bio_done is still needed
+            try:
+                self.page.goto(f"https://x.com/{clean_user}", wait_until="domcontentloaded", timeout=25000)
+                human_delay(2.0, 3.0)
+            except Exception as nav_ex:
+                return {"success": bool(avatar_done or banner_done), "avatar_done": avatar_done, "banner_done": banner_done, "bio_done": bio_done, "warn": str(nav_ex)}
 
             edit_btn = self.page.locator(
                 "a[data-testid='editProfileButton']:visible, "

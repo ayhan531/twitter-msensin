@@ -31,15 +31,19 @@ DEFAULT_LAUNCH_ARGS = [
     "--disable-setuid-sandbox",
     "--disable-dev-shm-usage",
     "--disable-gpu",
+    "--disable-software-rasterizer",
     "--disable-infobars",
     "--disable-extensions",
     "--disable-background-networking",
     "--disable-component-update",
+    "--disable-sync",
+    "--metrics-recording-only",
     "--mute-audio",
     "--no-first-run",
+    "--disable-features=IsolateOrigins,site-per-process,Translate,BackForwardCache",
     "--renderer-process-limit=1",
-    "--js-flags=--max-old-space-size=160",
-    "--window-size=1280,900",
+    "--js-flags=--max-old-space-size=112",
+    "--window-size=1180,820",
     "--lang=tr-TR,tr,en-US,en",
 ]
 
@@ -147,9 +151,12 @@ class TwitterBrowserManager:
         clean_name = account_name.strip().lstrip("@")
         session_file = self.get_session_file(clean_name)
         proxy_url = os.getenv("PROXY_URL") or os.getenv("HTTP_PROXY") or os.getenv("HTTPS_PROXY")
+        launch_args = list(DEFAULT_LAUNCH_ARGS)
+        if block_media:
+            launch_args.append("--blink-settings=imagesEnabled=false")
         launch_kwargs: Dict[str, Any] = {
             "headless": headless,
-            "args": list(DEFAULT_LAUNCH_ARGS),
+            "args": launch_args,
         }
         if proxy_url:
             launch_kwargs["proxy"] = {"server": proxy_url}
@@ -159,7 +166,7 @@ class TwitterBrowserManager:
                 browser = pw.chromium.launch(**launch_kwargs)
                 ctx_opts: Dict[str, Any] = {
                     "user_agent": DEFAULT_USER_AGENT,
-                    "viewport": {"width": 1280, "height": 900},
+                    "viewport": {"width": 1180, "height": 820},
                     "locale": "tr-TR",
                     "timezone_id": "Europe/Istanbul",
                 }
@@ -171,7 +178,11 @@ class TwitterBrowserManager:
                 context.add_init_script(STEALTH_INIT_SCRIPT)
                 if block_media:
                     def _abort_heavy(route):
-                        if route.request.resource_type in ("image", "media", "font"):
+                        req = route.request
+                        if req.resource_type in ("image", "media", "font", "websocket"):
+                            return route.abort()
+                        low_u = req.url.lower()
+                        if any(b in low_u for b in ("pbs.twimg.com", "video.twimg.com", "ads-twitter", "google-analytics")):
                             return route.abort()
                         return route.continue_()
                     context.route("**/*", _abort_heavy)

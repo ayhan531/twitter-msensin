@@ -319,64 +319,40 @@ class OrganicGrowthEngine:
 
     def run_full_organic_growth_cycle(self, account_name: str) -> Dict[str, Any]:
         """
-        Single-browser low-RAM organic growth sprint (safe for Render 512MB tier):
-        1. Follow 8-14 active finance followers across up to 2 target influencers.
-        2. Like 6-10 fresh #BIST100/#BTC/#ALTIN tweets & drop 1-2 contextual replies.
-        3. Refresh live profile follower count & persist stats.
+        Memory-safe two-phase organic growth sprint (closes browser between Follow and Like/Reply
+        so Render 512MB container RAM drops completely back down between steps):
+        1. Follow 7-10 active finance followers from rotating Turkish influencers.
+        2. Like 6-8 fresh #BIST100/#borsa/#altın tweets & drop 1 contextual reply + check followers.
         """
         safe_print(f"\n=======================================================")
         safe_print(f">>> @{account_name} ICIN ORGANIK TAKIPCI KASMA BASLADI")
         safe_print(f"=======================================================\n")
 
         targets = list(self.state.get("targets", DEFAULT_FINANCE_TARGETS))
-        random.shuffle(targets)
-        chosen_target = targets[0]
+        chosen_target = random.choice(targets)
         chosen_kw = random.choice(NICHE_KEYWORDS)
 
-        follows_sent = 0
+        res_follow = self.follow_target_followers(account_name, chosen_target, max_follows=random.randint(7, 10))
+        follows_sent = res_follow.get("count", 0)
+        follow_error = res_follow.get("error")
+        safe_print(f"[STEP1] Takip sonucu: {follows_sent} kisi | Hata: {follow_error or 'Yok'}")
+
         likes_sent = 0
         replies_sent = 0
-        follow_error = None
         like_error = None
-        live_followers = None
+        if not (follow_error and "403" in str(follow_error)):
+            time.sleep(6)
+            res_like = self.engage_niche_search(account_name, chosen_kw, max_likes=random.randint(6, 8), max_replies=1)
+            likes_sent = res_like.get("liked_count", 0)
+            replies_sent = res_like.get("replied_count", 0)
+            like_error = res_like.get("error")
+            safe_print(f"[STEP2] Begeni: {likes_sent}, Yorum: {replies_sent} | Hata: {like_error or 'Yok'}")
 
-        try:
-            with self.browser_mgr.open_standalone_page(account_name, headless=True, save_on_exit=True, block_media=True) as page:
-                desired_follows = random.randint(8, 12)
-                for tgt in targets[:2]:
-                    chosen_target = tgt
-                    res_follow = self._follow_on_page(page, account_name, tgt, max_follows=desired_follows - follows_sent)
-                    follows_sent += res_follow.get("count", 0)
-                    if res_follow.get("error") and "403" in str(res_follow.get("error")):
-                        follow_error = res_follow.get("error")
-                        break
-                    if not res_follow.get("success") and not follow_error:
-                        follow_error = res_follow.get("error")
-                    if follows_sent >= 6:
-                        break
-                safe_print(f"[STEP1] Takip sonucu: {follows_sent} kisi | Hata: {follow_error or 'Yok'}")
-
-                if not (follow_error and "403" in str(follow_error)):
-                    human_delay(6, 12)
-                    res_like = self._engage_on_page(page, account_name, chosen_kw, max_likes=random.randint(6, 9), max_replies=2)
-                    likes_sent = res_like.get("liked_count", 0)
-                    replies_sent = res_like.get("replied_count", 0)
-                    like_error = res_like.get("error")
-                    safe_print(f"[STEP2] Begeni: {likes_sent}, Yorum: {replies_sent} | Hata: {like_error or 'Yok'}")
-
-                    live_followers = TwitterActions(page).get_profile_follower_count(account_name)
-                    if live_followers is not None:
-                        self.state["current_followers"] = live_followers
-        except Exception as exc:
-            follow_error = follow_error or str(exc)
-
-        follower_txt = f" | Takipci: {live_followers}" if live_followers is not None else ""
         self.state["cycles_run"] = self.state.get("cycles_run", 0) + 1
         self.state["last_activity"] = (
             f"[{datetime.datetime.now().strftime('%H:%M')}] "
             f"@{chosen_target} takipcilerinden {follows_sent} takip, "
             f"{chosen_kw}: {likes_sent} begeni, {replies_sent} yorum"
-            f"{follower_txt}"
         )
         self._save_state()
 

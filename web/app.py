@@ -1455,7 +1455,7 @@ def _apply_brand_profile_sync(
 ) -> Dict[str, Any]:
     avatar_p = STATIC_DIR / "brand" / "avatar.png"
     banner_p = STATIC_DIR / "brand" / "banner_x.png"
-    with browser_mgr.open_standalone_page(account, headless=True, save_on_exit=True, block_media=False) as page:
+    with browser_mgr.open_standalone_page(account, headless=True, save_on_exit=True, block_media=True) as page:
         res = TwitterActions(page).update_profile(
             account_name=account,
             display_name=display_name or DEFAULT_BRAND_PROFILE["display_name"],
@@ -1467,7 +1467,7 @@ def _apply_brand_profile_sync(
         )
     if res.get("success") and res.get("bio_done"):
         cfg = get_config()
-        cfg["brand_profile_v3_applied"] = True
+        cfg["brand_profile_v4_applied"] = True
         save_config(cfg)
     return res
 
@@ -1485,18 +1485,20 @@ growth_worker_thread = None
 def growth_background_worker():
     global growth_worker_running
     log_event("🚀 1000 Organik Takipçi Kasma Motoru (7/24) devrede!", "success")
-    # Brief boot pause so HTTP server binds port before Playwright launches
-    for _ in range(20):
+    # Brief boot pause so HTTP server binds port & stabilizes RAM before Chromium launches
+    for _ in range(30):
         if not growth_worker_running:
             return
         time.sleep(1)
 
-    # Apply brand profile photo, banner & bio automatically once if not yet applied
+    # Mark attempt before opening Chromium so startup never reboot-loops if Render kills heavy modals
     try:
         cfg_init = get_config()
-        if not cfg_init.get("brand_profile_v3_applied"):
+        if not cfg_init.get("brand_profile_v4_attempted"):
+            cfg_init["brand_profile_v4_attempted"] = True
+            save_config(cfg_init)
             analyst_init = next((a.get("username") for a in cfg_init.get("accounts", []) if a.get("role") == "analyst"), "Borsagenci")
-            log_event(f"🎨 @{analyst_init} profil fotoğrafı, kapak ve biyografi otomatik güncelleniyor...", "info")
+            log_event(f"🎨 @{analyst_init} profil bilgileri düşük bellek modunda kontrol ediliyor...", "info")
             prof_res = _apply_brand_profile_sync(analyst_init)
             if prof_res.get("success"):
                 log_event(
