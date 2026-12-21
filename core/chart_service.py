@@ -279,16 +279,24 @@ class BISTChartService:
         change_pct = round(((current_price - prev_close) / prev_close) * 100, 2)
         trend_label = indicators.get("trend", "Nötr")
 
-        # Color scheme - TradingView Pro Dark
-        BG_COLOR = "#131722"
-        PANEL_COLOR = "#1e222d"
-        GRID_COLOR = "#2a2e39"
-        TEXT_COLOR = "#d1d4dc"
-        GREEN_COLOR = "#089981"  # Bullish candle
-        RED_COLOR = "#f23645"    # Bearish candle
-        EMA9_COLOR = "#ff9800"   # Orange
-        EMA21_COLOR = "#2962ff"  # Royal Blue
-        RSI_COLOR = "#ab47bc"    # Purple
+        # Rotate across 5 distinct chart themes so X timeline never looks monotonous
+        chart_themes = [
+            {"bg": "#131722", "panel": "#1e222d", "grid": "#2a2e39", "text": "#d1d4dc", "up": "#089981", "down": "#f23645", "ema9": "#ff9800", "ema21": "#2962ff", "rsi": "#ab47bc", "supp": "#10b981", "ress": "#ef4444"},
+            {"bg": "#FDF8F0", "panel": "#FFFDF9", "grid": "#E7D8C3", "text": "#1C1917", "up": "#047857", "down": "#BE123C", "ema9": "#C2410C", "ema21": "#0F766E", "rsi": "#B45309", "supp": "#0F766E", "ress": "#C2410C"},
+            {"bg": "#0B1F4B", "panel": "#10295E", "grid": "#23488F", "text": "#F8FAFC", "up": "#34D399", "down": "#FB7185", "ema9": "#FBBF24", "ema21": "#38BDF8", "rsi": "#A78BFA", "supp": "#34D399", "ress": "#FBBF24"},
+            {"bg": "#F8FAFC", "panel": "#FFFFFF", "grid": "#E2E8F0", "text": "#0F172A", "up": "#16A34A", "down": "#DC2626", "ema9": "#EA580C", "ema21": "#2563EB", "rsi": "#7C3AED", "supp": "#059669", "ress": "#DC2626"},
+            {"bg": "#141008", "panel": "#1F180D", "grid": "#3F3219", "text": "#FAF3E3", "up": "#4ADE80", "down": "#F87171", "ema9": "#E5B94C", "ema21": "#14B8A6", "rsi": "#F59E0B", "supp": "#14B8A6", "ress": "#E5B94C"},
+        ]
+        pal = chart_themes[int(time.time()) % len(chart_themes)]
+        BG_COLOR = pal["bg"]
+        PANEL_COLOR = pal["panel"]
+        GRID_COLOR = pal["grid"]
+        TEXT_COLOR = pal["text"]
+        GREEN_COLOR = pal["up"]
+        RED_COLOR = pal["down"]
+        EMA9_COLOR = pal["ema9"]
+        EMA21_COLOR = pal["ema21"]
+        RSI_COLOR = pal["rsi"]
 
         fig, (ax_main, ax_rsi) = plt.subplots(
             2, 1, 
@@ -325,8 +333,8 @@ class BISTChartService:
         # Horizontal Support & Resistance lines
         supp = indicators.get("support", min(lows))
         ress = indicators.get("resistance", max(highs))
-        ax_main.axhline(y=supp, color='#10b981', linestyle=':', linewidth=1.2, alpha=0.7, label=f'Destek: {_fmt_price(supp)} {c_unit}')
-        ax_main.axhline(y=ress, color='#ef4444', linestyle=':', linewidth=1.2, alpha=0.7, label=f'Direnç: {_fmt_price(ress)} {c_unit}')
+        ax_main.axhline(y=supp, color=pal["supp"], linestyle=':', linewidth=1.3, alpha=0.8, label=f'Destek: {_fmt_price(supp)} {c_unit}')
+        ax_main.axhline(y=ress, color=pal["ress"], linestyle=':', linewidth=1.3, alpha=0.8, label=f'Direnç: {_fmt_price(ress)} {c_unit}')
 
         # Current Price Badge on the right
         price_badge_color = GREEN_COLOR if change_pct >= 0 else RED_COLOR

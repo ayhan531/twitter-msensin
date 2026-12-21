@@ -274,11 +274,13 @@ def session_keepalive_worker():
     log_event("🛡️ Oturum Koruma Motoru (Keep-Alive) devrede: Hesaplar 7/24 canlı tutulacak.", "success")
     render_url = os.getenv("RENDER_EXTERNAL_URL", "").strip().rstrip("/")
     cycles = 0
+    backoff_403 = 0
 
     while keepalive_running:
         try:
-            # Sleep 12 minutes (720s) per keepalive tick
-            for _ in range(12 * 60):
+            # Sleep 12 minutes (720s) per keepalive tick; back off if X returned 403
+            wait_mins = 12 if backoff_403 == 0 else min(120, 30 * backoff_403)
+            for _ in range(wait_mins * 60):
                 if not keepalive_running:
                     return
                 time.sleep(1)
@@ -290,7 +292,7 @@ def session_keepalive_worker():
                     pass
 
             cycles += 1
-            if cycles % 2 != 0:
+            if backoff_403 == 0 and cycles % 2 != 0:
                 continue  # Full browser session verification every ~24 minutes
 
             cfg = get_config()
@@ -310,6 +312,7 @@ def session_keepalive_worker():
                 try:
                     res = browser_mgr.verify_and_refresh_session(uname)
                     if res.get("valid"):
+                        backoff_403 = 0
                         new_ct0 = res.get("ct0")
                         if new_ct0 and new_ct0 != acc.get("ct0"):
                             acc["ct0"] = new_ct0
@@ -317,8 +320,12 @@ def session_keepalive_worker():
                         log_event(f"✅ @{uname} oturumu canlı ve aktif (Doğrulandı).", "info")
                     else:
                         err = res.get("error", "Bilinmeyen")
-                        log_event(f"⚠️ @{uname} oturumu onarılıyor (Sebep: {err})...", "warning")
-                        browser_mgr.create_session_from_cookies(uname, auth, acc.get("ct0"))
+                        if "403" in err:
+                            backoff_403 = min(4, backoff_403 + 1)
+                            log_event(f"⚠️ @{uname}: X 403 engeli tespit edildi ({min(120, 30 * backoff_403)} dk soğuma uygulanacak). Tavsiye: Buffer üzerinden X bağlayın.", "warning")
+                        else:
+                            log_event(f"⚠️ @{uname} oturumu onarılıyor (Sebep: {err})...", "warning")
+                            browser_mgr.create_session_from_cookies(uname, auth, acc.get("ct0"))
                 except Exception as ex:
                     log_event(f"⚠️ @{uname} keepalive hatası: {ex}", "warning")
 
@@ -1470,8 +1477,11 @@ def growth_background_worker():
                 lvl,
             )
 
-            # Sleep 45-65 minutes between sprints
-            sleep_sec = random.randint(2700, 3900)
+            # Sleep longer (2h) if X returned 403 so Render IP cools down; otherwise 45-65 min
+            if err and "403" in str(err):
+                sleep_sec = 7200
+            else:
+                sleep_sec = random.randint(2700, 3900)
             for _ in range(sleep_sec):
                 if not growth_worker_running:
                     break
